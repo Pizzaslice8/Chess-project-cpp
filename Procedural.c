@@ -1,413 +1,997 @@
 #include <stdio.h>
-#include <time.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
+#include <ctype.h>
+#include <inttypes.h>
 
-#define MAX 0x7fffffff
-#define MIN -0x80000000
-#define HALF_MAX 0x2fffffff
-#define HALF_MIN -0x2fffffff
-#define SPACE_SIZE 0x800000
-#define EMPTY_SEED 0xF507F230450691BU
-#define ZOBRIST_WCS 0x7A44023D058C0AFU
-#define ZOBRIST_WCL 0x1548865A66A407C4U
-#define ZOBRIST_BCS 0xF397C2CD73E605DU
-#define ZOBRIST_BCL 0xB9697CCBCD8311EU
-#define ZOBRIST_WHITE_TO_MOVE 0xC2A427E56F8ED21U
-#define ZOBRIST_BLACK_TO_MOVE 0x10115F7180C695A8U
-#define BIT_COUNT(x) (__builtin_popcountll(x))
-#define TRAILING_ZEROS(x) (__builtin_ctzll(x))
-#define GET_X(square) ((square) % 8)
-#define GET_Y(square) ((square) / 8)
-#define DISTANCE_SQUARED(x1, y1, x2, y2) (((x2) - (x1)) * ((x2) - (x1)) - ((y2) - (y1)) * ((y2) - (y1)))
-#define PARSE_SQUARE(alpha, numeric) (((numeric) - 49) * 8 + ((alpha) - 97))
-#define COLOR(piece) (((piece) % 2) == 0)
-#define MODIFIER(color) ((color) * 2 - 1)
-#define ROOK_DX 1, 0, -1, 0
-#define ROOK_DY 0, 1, 0, -1
-#define BISHOP_DX 1, 1, -1, -1
-#define BISHOP_DY -1, 1, 1, -1
-#define FULL 18446744073709551615
+#define RIGHT_BITS_ONLY 0x7fffffffULL
+#define INT_MAX 0x7fffffff
+#define LEFT_BITS_ONLY 0xffffffff80000000ULL
+#define BASE_LEFT_BIT 0x80000000ULL
+#define COLOR(p) ((p) % 2 == 1)
+#define MIN(a, b) (((a) < (b)) ? (a) : (b))
+#define MAX(a, b) (((a) > (b)) ? (a) : (b))
+#define ABS(x) (((x) >= 0) ? (x) : (-1 * (x)))
+#define TRAILING_ZEROS(x) (((x) == 0) ? (64) : (__builtin_ctzll(x)))
+#define POPCOUNT(x) (__builtin_popcountll(x))
 
-/*
-TO DO:
+const char escape = 27;
 
-sortHistory()
-update eval
-move ordering
-endgame checks
-passed pawn check
-simple checkmate algorithm
-inside of evalDepth:
-1. transposition table
-2. null move pruning
-3. principal variation
-4. minimax and alpha-beta
-5. store result in history table
-6. return result
-*/
-
-const uint64_t u = 1U;
-
-const int rookDx[] = {1, 0, -1, 0};
-const int rookDy[] = {0, 1, 0, -1};
-const int bishopDx[] = {1, 1, -1, -1};
-const int bishopDy[] = {-1, 1, 1, -1};
-const int knightBonus[] = {
-    -12, -10, -8, -8, -8, -8, -10, -12, -10, -10, -8, -5, -5, -8, -10, -10,
-    -5, 0, 5, 5, 5, 5, 0, -5, -2, 0, 5, 5, 5, 5, 0, -2, 0, 2, 8, 10, 10, 10, 2, 0,
-    -5, 0, 5, 8, 8, 5, 0, -5, -8, -8, -5, -5, -5, -5, -8, -8, -12, -5, -5, -5,
-    -5, -5, -5, -12
-};
-const uint64_t whitePawnVision[] = {
-0x200U, 0x500U, 0xa00U, 0x1400U, 0x2800U, 0x5000U, 0xa000U, 0x4000U, 0x20000U, 0x50000U, 0xa0000U, 0x140000U,
-0x280000U, 0x500000U, 0xa00000U, 0x400000U, 0x2000000U, 0x5000000U, 0xa000000U, 0x14000000U, 0x28000000U,
-0x50000000U, 0xa0000000U, 0x40000000U, 0x200000000U, 0x500000000U, 0xa00000000U, 0x1400000000U, 0x2800000000U,
-0x5000000000U, 0xa000000000U, 0x4000000000U, 0x20000000000U, 0x50000000000U, 0xa0000000000U, 0x140000000000U,
-0x280000000000U, 0x500000000000U, 0xa00000000000U, 0x400000000000U, 0x2000000000000U, 0x5000000000000U,
-0xa000000000000U, 0x14000000000000U, 0x28000000000000U, 0x50000000000000U, 0xa0000000000000U, 0x40000000000000U,
-0x200000000000000U, 0x500000000000000U, 0xa00000000000000U, 0x1400000000000000U, 0x2800000000000000U,
-0x5000000000000000U, 0xa000000000000000U, 0x4000000000000000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
-};
-const uint64_t blackPawnVision[] = {
-0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x2U, 0x5U, 0xaU, 0x14U, 0x28U, 0x50U, 0xa0U, 0x40U, 0x200U, 0x500U,
-0xa00U, 0x1400U, 0x2800U, 0x5000U, 0xa000U, 0x4000U, 0x20000U, 0x50000U, 0xa0000U, 0x140000U, 0x280000U,
-0x500000U, 0xa00000U, 0x400000U, 0x2000000U, 0x5000000U, 0xa000000U, 0x14000000U, 0x28000000U, 0x50000000U,
-0xa0000000U, 0x40000000U, 0x200000000U, 0x500000000U, 0xa00000000U, 0x1400000000U, 0x2800000000U, 0x5000000000U,
-0xa000000000U, 0x4000000000U, 0x20000000000U, 0x50000000000U, 0xa0000000000U, 0x140000000000U, 0x280000000000U,
-0x500000000000U, 0xa00000000000U, 0x400000000000U, 0x2000000000000U, 0x5000000000000U, 0xa000000000000U,
-0x14000000000000U, 0x28000000000000U, 0x50000000000000U, 0xa0000000000000U, 0x40000000000000U
-};
-const uint64_t kingVision[] = {
-0x302U, 0x705U, 0xe0aU, 0x1c14U, 0x3828U, 0x7050U, 0xe0a0U, 0xc040U, 0x30203U, 0x70507U, 0xe0a0eU, 0x1c141cU,
-0x382838U, 0x705070U, 0xe0a0e0U, 0xc040c0U, 0x3020300U, 0x7050700U, 0xe0a0e00U, 0x1c141c00U, 0x38283800U,
-0x70507000U, 0xe0a0e000U, 0xc040c000U, 0x302030000U, 0x705070000U, 0xe0a0e0000U, 0x1c141c0000U, 0x3828380000U,
-0x7050700000U, 0xe0a0e00000U, 0xc040c00000U, 0x30203000000U, 0x70507000000U, 0xe0a0e000000U, 0x1c141c000000U,
-0x382838000000U, 0x705070000000U, 0xe0a0e0000000U, 0xc040c0000000U, 0x3020300000000U, 0x7050700000000U,
-0xe0a0e00000000U, 0x1c141c00000000U, 0x38283800000000U, 0x70507000000000U, 0xe0a0e000000000U, 0xc040c000000000U,
-0x302030000000000U, 0x705070000000000U, 0xe0a0e0000000000U, 0x1c141c0000000000U, 0x3828380000000000U,
-0x7050700000000000U, 0xe0a0e00000000000U, 0xc040c00000000000U, 0x203000000000000U, 0x507000000000000U,
-0xa0e000000000000U, 0x141c000000000000U, 0x2838000000000000U, 0x5070000000000000U, 0xa0e0000000000000U,
-0x40c0000000000000U
-};
-const uint64_t knightVision[] = {
-0x20400U, 0x50800U, 0xa1100U, 0x142200U, 0x284400U, 0x508800U, 0xa01000U, 0x402000U, 0x2040004U, 0x5080008U,
-0xa110011U, 0x14220022U, 0x28440044U, 0x50880088U, 0xa0100010U, 0x40200020U, 0x204000402U, 0x508000805U,
-0xa1100110aU, 0x1422002214U, 0x2844004428U, 0x5088008850U, 0xa0100010a0U, 0x4020002040U, 0x20400040200U,
-0x50800080500U, 0xa1100110a00U, 0x142200221400U, 0x284400442800U, 0x508800885000U, 0xa0100010a000U, 0x402000204000U,
-0x2040004020000U, 0x5080008050000U, 0xa1100110a0000U, 0x14220022140000U, 0x28440044280000U, 0x50880088500000U,
-0xa0100010a00000U, 0x40200020400000U, 0x204000402000000U, 0x508000805000000U, 0xa1100110a000000U, 0x1422002214000000U,
-0x2844004428000000U, 0x5088008850000000U, 0xa0100010a0000000U, 0x4020002040000000U, 0x400040200000000U,
-0x800080500000000U, 0x1100110a00000000U, 0x2200221400000000U, 0x4400442800000000U, 0x8800885000000000U,
-0x100010a000000000U, 0x2000204000000000U, 0x4020000000000U, 0x8050000000000U, 0x110a0000000000U, 0x22140000000000U,
-0x44280000000000U, 0x88500000000000U, 0x10a00000000000U, 0x20400000000000U
-};
-const uint64_t bishopVision[] = {
-0x8040201008040200U, 0x80402010080500U, 0x804020110a00U, 0x8041221400U, 0x182442800U, 0x10204885000U,
-0x102040810a000U, 0x102040810204000U, 0x4020100804020002U, 0x8040201008050005U, 0x804020110a000aU, 0x804122140014U,
-0x18244280028U, 0x1020488500050U, 0x102040810a000a0U, 0x204081020400040U, 0x2010080402000204U, 0x4020100805000508U,
-0x804020110a000a11U, 0x80412214001422U, 0x1824428002844U, 0x102048850005088U, 0x2040810a000a010U, 0x408102040004020U,
-0x1008040200020408U, 0x2010080500050810U, 0x4020110a000a1120U, 0x8041221400142241U, 0x182442800284482U,
-0x204885000508804U, 0x40810a000a01008U, 0x810204000402010U, 0x804020002040810U, 0x1008050005081020U,
-0x20110a000a112040U, 0x4122140014224180U, 0x8244280028448201U, 0x488500050880402U, 0x810a000a0100804U,
-0x1020400040201008U, 0x402000204081020U, 0x805000508102040U, 0x110a000a11204080U, 0x2214001422418000U,
-0x4428002844820100U, 0x8850005088040201U, 0x10a000a010080402U, 0x2040004020100804U, 0x200020408102040U,
-0x500050810204080U, 0xa000a1120408000U, 0x1400142241800000U, 0x2800284482010000U, 0x5000508804020100U,
-0xa000a01008040201U, 0x4000402010080402U, 0x2040810204080U, 0x5081020408000U, 0xa112040800000U, 0x14224180000000U,
-0x28448201000000U, 0x50880402010000U, 0xa0100804020100U, 0x40201008040201U
-};
-const uint64_t rookVision[] = {
-0x1010101010101feU, 0x2020202020202fdU, 0x4040404040404fbU, 0x8080808080808f7U, 0x10101010101010efU,
-0x20202020202020dfU, 0x40404040404040bfU, 0x808080808080807fU, 0x10101010101fe01U, 0x20202020202fd02U,
-0x40404040404fb04U, 0x80808080808f708U, 0x101010101010ef10U, 0x202020202020df20U, 0x404040404040bf40U,
-0x8080808080807f80U, 0x101010101fe0101U, 0x202020202fd0202U, 0x404040404fb0404U, 0x808080808f70808U,
-0x1010101010ef1010U, 0x2020202020df2020U, 0x4040404040bf4040U, 0x80808080807f8080U, 0x1010101fe010101U,
-0x2020202fd020202U, 0x4040404fb040404U, 0x8080808f7080808U, 0x10101010ef101010U, 0x20202020df202020U,
-0x40404040bf404040U, 0x808080807f808080U, 0x10101fe01010101U, 0x20202fd02020202U, 0x40404fb04040404U,
-0x80808f708080808U, 0x101010ef10101010U, 0x202020df20202020U, 0x404040bf40404040U, 0x8080807f80808080U,
-0x101fe0101010101U, 0x202fd0202020202U, 0x404fb0404040404U, 0x808f70808080808U, 0x1010ef1010101010U,
-0x2020df2020202020U, 0x4040bf4040404040U, 0x80807f8080808080U, 0x1fe010101010101U, 0x2fd020202020202U,
-0x4fb040404040404U, 0x8f7080808080808U, 0x10ef101010101010U, 0x20df202020202020U, 0x40bf404040404040U,
-0x807f808080808080U, 0xfe01010101010101U, 0xfd02020202020202U, 0xfb04040404040404U, 0xf708080808080808U,
-0xef10101010101010U, 0xdf20202020202020U, 0xbf40404040404040U, 0x7f80808080808080U
-};
-uint64_t* rookAttacks[64], *bishopAttacks[64];
-typedef struct {
-    int start;
-    int end;
-} Move;
-typedef struct {
-    uint64_t zobrist;
-    int eval;
-    Move move;
-    int depth;
-    int bound;
-} Info;
-typedef struct {
-    int toMove;
-    int wcs;
-    int wcl;
-    int bcs;
-    int bcl;
-    int epSquare;
-    int halfmove;
-} PositionData;
-typedef struct {
-    int total;
-    int material;
-    int pieceActivity;
-    int centralControl;
-    int kingSafety;
-    int space;
-    int advancedRooks;
-    int outposts;
-} MetricTotals;
-typedef struct {
-    int total[64];
-    int material[64];
-    int pieceActivity[64];
-    int centralControl[64];
-    int kingSafety[64];
-    int space[64];
-    int advancedRooks[64];
-    int outposts[64];
-} Metrics;
-typedef struct {
-    int eval;
-    Move bestMove;
-    int special; //0 = normal, -1 = aspiration window, 1 = time exceeded
-} Output;
+uint64_t empty, whiteToMove, blackToMove, zobristWCS, zobristWCL, zobristBCS, zobristBCL, nodes = 0ULL;
 uint64_t zobrist[64][13];
-uint64_t zobristStorage[SPACE_SIZE];
-Info storage[SPACE_SIZE];
-int maxDepth, slot = 0, undoDeep = 0, historyStored = 0;
-int64_t limit = 0, nodes = 0;
-PositionData posData;
+
+//moves
+
+int movesStorage[102][218];
+int movesStorageQ[5][218];
+int legalMoveList[218];
+int tacticalMoves[218];
+uint64_t movesWithScores[218];
+uint64_t tacticalMovesWithScores[218];
+uint64_t absolutePinRestrictions[64];
+bool whitePawnFiles[8];
+bool blackPawnFiles[8];
+
+//references
+
+int getX[] = {
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8,
+    1, 2, 3, 4, 5, 6, 7, 8
+};
+int getY[] = {
+    1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6, 6, 6, 6, 6,
+    7, 7, 7, 7, 7, 7, 7, 7,
+    8, 8, 8, 8, 8, 8, 8, 8
+};
+int materialWorth[] = {0, 0, 0, 90, -90, 50, -50, 30, -30, 30, -30, 10, -10};
+uint64_t passedPawnRef[65536][6];
+int quadrant[] = {
+    3, 3, 3, 3, 4, 4, 4, 4,
+    3, 3, 3, 3, 4, 4, 4, 4,
+    3, 3, 3, 3, 4, 4, 4, 4,
+    3, 3, 3, 3, 4, 4, 4, 4,
+    2, 2, 2, 2, 1, 1, 1, 1,
+    2, 2, 2, 2, 1, 1, 1, 1,
+    2, 2, 2, 2, 1, 1, 1, 1,
+    2, 2, 2, 2, 1, 1, 1, 1
+};
+uint64_t quadrantref[] = {0xf0f0f0f0ULL, 0xf0f0f0fULL, 0xf0f0f0f00000000ULL, 0xf0f0f0f000000000ULL};
+float distanceToCenter[] = {
+    4.94975f, 4.30116f, 3.80789f, 3.53553f, 3.53553f, 3.80789f, 4.30116f, 4.94975f, 
+    4.30116f, 3.53553f, 2.91548f, 2.54951f, 2.54951f, 2.91548f, 3.53553f, 4.30116f, 
+    3.80789f, 2.91548f, 2.12132f, 1.58114f, 1.58114f, 2.12132f, 2.91548f, 3.80789f, 
+    3.53553f, 2.54951f, 1.58114f, 0.70711f, 0.70711f, 1.58114f, 2.54951f, 3.53553f, 
+    3.53553f, 2.54951f, 1.58114f, 0.70711f, 0.70711f, 1.58114f, 2.54951f, 3.53553f, 
+    3.80789f, 2.91548f, 2.12132f, 1.58114f, 1.58114f, 2.12132f, 2.91548f, 3.80789f, 
+    4.30116f, 3.53553f, 2.91548f, 2.54951f, 2.54951f, 2.91548f, 3.53553f, 4.30116f, 
+    4.94975f, 4.30116f, 3.80789f, 3.53553f, 3.53553f, 3.80789f, 4.30116f, 4.94975f
+};
+float safetyMultipliers[64][64][13];
+int translateSquare[64][8];
+uint64_t rankref[] = {
+    0xffULL,
+    0xff00ULL,
+    0xff0000ULL,
+    0xff000000ULL,
+    0xff00000000ULL,
+    0xff0000000000ULL,
+    0xff000000000000ULL,
+    0xff00000000000000ULL
+};
+uint64_t fileref[] = {
+    0x1010101010100ULL,
+    0x2020202020200ULL,
+    0x4040404040400ULL,
+    0x8080808080800ULL,
+    0x10101010101000ULL,
+    0x20202020202000ULL,
+    0x40404040404000ULL,
+    0x80808080808000ULL
+};
+int knightBonus[] = {
+    -12, -10, -8,  -8, -8, -8, -10, -12,
+    -10, -10, -8,  -5, -5, -8, -10, -10,
+    -5,   0,   5,   5,  5,  5,  0,  -5,
+    -2,   0,   5,   5,  5,  5,  0,  -2,
+    0,    2,   8,  10, 10, 10,  2,   0,
+    -5,   0,   5,   8,  8,  5,  0,  -5,
+    -8,  -8,  -5,  -5, -5, -5, -8,  -8,
+    -12, -5,  -5,  -5, -5, -5, -5,  -12 
+};
+uint64_t whiteHoleRef[65536];
+uint64_t blackHoleRef[65536];
+uint64_t expandTemplate[65536];
+uint64_t rookRelevant[65536];
+uint64_t bishopRelevant[65536];
+int bishopDx[] = {1, 1, -1, -1};
+int bishopDy[] = {-1, 1, -1, 1};
+int rookDx[] = {1, 0, -1, 0};
+int rookDy[] = {0, 1, 0, -1};
+
+//bitboards
+
+uint64_t **bishopAttacks;
+uint64_t **rookAttacks;
+
+//position data
+
+int position[7];
+uint64_t currentZobrist;
 uint64_t pieceBoard[12];
 int mailbox[64];
-Metrics metrics;
-MetricTotals metricTotals;
-uint64_t currentZobrist = EMPTY_SEED;
-uint64_t undoStackPieces[50][12];
-int undoStackData[50][7];
-int killerMoves[50];
-int history[500][10];
-struct timespec generator;
-int64_t nanos(void) {
-    if (timespec_get(&generator, TIME_UTC) == 0) {
-        printf("whoops, int64_t nanos(void)");
-        return -9e18;
+int maxDepth;
+
+//move ordering heuristics
+
+bool killerMoves[4096];
+int history[4096];
+int historyStored = 0;
+
+//transposition table
+
+bool transpositionOccupied[8388608];
+uint64_t zobristStorage[8388608];
+uint32_t dataStorage[8388608];
+
+//metrics
+
+int pieceActivity[64];
+int material[64];
+int centralControl[64];
+int kingSafety[64];
+int space[64];
+int rooksSeventh[64];
+int outposts[64];
+int undoStack[102][7][64];
+int undoDeep = 0;
+
+//misc.
+
+uint64_t pieceSquares = 0ULL;
+uint64_t whitePieceSquares = 0ULL;
+uint64_t blackPieceSquares = 0ULL;
+uint64_t friendlyPieceSquares = 0ULL;
+uint64_t enemyPieceSquares = 0ULL;
+uint64_t opposingAttackMap = 0ULL;
+float currentEndgamePercent = 0.0f;
+
+//non-magic bitboards
+
+uint64_t whitePawnVision[] = {
+    0x200ULL, 0x500ULL, 0xa00ULL, 0x1400ULL, 0x2800ULL, 0x5000ULL, 0xa000ULL, 0x4000ULL, 0x20000ULL, 0x50000ULL, 0xa0000ULL, 0x140000ULL,
+    0x280000ULL, 0x500000ULL, 0xa00000ULL, 0x400000ULL, 0x2000000ULL, 0x5000000ULL, 0xa000000ULL, 0x14000000ULL, 0x28000000ULL,
+    0x50000000ULL, 0xa0000000ULL, 0x40000000ULL, 0x200000000ULL, 0x500000000ULL, 0xa00000000ULL, 0x1400000000ULL, 0x2800000000ULL,
+    0x5000000000ULL, 0xa000000000ULL, 0x4000000000ULL, 0x20000000000ULL, 0x50000000000ULL, 0xa0000000000ULL, 0x140000000000ULL,
+    0x280000000000ULL, 0x500000000000ULL, 0xa00000000000ULL, 0x400000000000ULL, 0x2000000000000ULL, 0x5000000000000ULL,
+    0xa000000000000ULL, 0x14000000000000ULL, 0x28000000000000ULL, 0x50000000000000ULL, 0xa0000000000000ULL, 0x40000000000000ULL,
+    0x200000000000000ULL, 0x500000000000000ULL, 0xa00000000000000ULL, 0x1400000000000000ULL, 0x2800000000000000ULL,
+    0x5000000000000000ULL, 0xa000000000000000ULL, 0x4000000000000000ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL
+};
+uint64_t blackPawnVision[] = {
+    0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0x2ULL, 0x5ULL, 0xaULL, 0x14ULL, 0x28ULL, 0x50ULL, 0xa0ULL, 0x40ULL, 0x200ULL, 0x500ULL,
+    0xa00ULL, 0x1400ULL, 0x2800ULL, 0x5000ULL, 0xa000ULL, 0x4000ULL, 0x20000ULL, 0x50000ULL, 0xa0000ULL, 0x140000ULL, 0x280000ULL,
+    0x500000ULL, 0xa00000ULL, 0x400000ULL, 0x2000000ULL, 0x5000000ULL, 0xa000000ULL, 0x14000000ULL, 0x28000000ULL, 0x50000000ULL,
+    0xa0000000ULL, 0x40000000ULL, 0x200000000ULL, 0x500000000ULL, 0xa00000000ULL, 0x1400000000ULL, 0x2800000000ULL, 0x5000000000ULL,
+    0xa000000000ULL, 0x4000000000ULL, 0x20000000000ULL, 0x50000000000ULL, 0xa0000000000ULL, 0x140000000000ULL, 0x280000000000ULL,
+    0x500000000000ULL, 0xa00000000000ULL, 0x400000000000ULL, 0x2000000000000ULL, 0x5000000000000ULL, 0xa000000000000ULL,
+    0x14000000000000ULL, 0x28000000000000ULL, 0x50000000000000ULL, 0xa0000000000000ULL, 0x40000000000000ULL
+};
+uint64_t knightVision[] = {
+    0x20400ULL, 0x50800ULL, 0xa1100ULL, 0x142200ULL, 0x284400ULL, 0x508800ULL, 0xa01000ULL, 0x402000ULL, 0x2040004ULL, 0x5080008ULL,
+    0xa110011ULL, 0x14220022ULL, 0x28440044ULL, 0x50880088ULL, 0xa0100010ULL, 0x40200020ULL, 0x204000402ULL, 0x508000805ULL,
+    0xa1100110aULL, 0x1422002214ULL, 0x2844004428ULL, 0x5088008850ULL, 0xa0100010a0ULL, 0x4020002040ULL, 0x20400040200ULL,
+    0x50800080500ULL, 0xa1100110a00ULL, 0x142200221400ULL, 0x284400442800ULL, 0x508800885000ULL, 0xa0100010a000ULL, 0x402000204000ULL,
+    0x2040004020000ULL, 0x5080008050000ULL, 0xa1100110a0000ULL, 0x14220022140000ULL, 0x28440044280000ULL, 0x50880088500000ULL,
+    0xa0100010a00000ULL, 0x40200020400000ULL, 0x204000402000000ULL, 0x508000805000000ULL, 0xa1100110a000000ULL, 0x1422002214000000ULL,
+    0x2844004428000000ULL, 0x5088008850000000ULL, 0xa0100010a0000000ULL, 0x4020002040000000ULL, 0x400040200000000ULL,
+    0x800080500000000ULL, 0x1100110a00000000ULL, 0x2200221400000000ULL, 0x4400442800000000ULL, 0x8800885000000000ULL,
+    0x100010a000000000ULL, 0x2000204000000000ULL, 0x4020000000000ULL, 0x8050000000000ULL, 0x110a0000000000ULL, 0x22140000000000ULL,
+    0x44280000000000ULL, 0x88500000000000ULL, 0x10a00000000000ULL, 0x20400000000000ULL
+};
+uint64_t kingVision[] = {
+    0x302ULL, 0x705ULL, 0xe0aULL, 0x1c14ULL, 0x3828ULL, 0x7050ULL, 0xe0a0ULL, 0xc040ULL, 0x30203ULL, 0x70507ULL, 0xe0a0eULL, 0x1c141cULL,
+    0x382838ULL, 0x705070ULL, 0xe0a0e0ULL, 0xc040c0ULL, 0x3020300ULL, 0x7050700ULL, 0xe0a0e00ULL, 0x1c141c00ULL, 0x38283800ULL,
+    0x70507000ULL, 0xe0a0e000ULL, 0xc040c000ULL, 0x302030000ULL, 0x705070000ULL, 0xe0a0e0000ULL, 0x1c141c0000ULL, 0x3828380000ULL,
+    0x7050700000ULL, 0xe0a0e00000ULL, 0xc040c00000ULL, 0x30203000000ULL, 0x70507000000ULL, 0xe0a0e000000ULL, 0x1c141c000000ULL,
+    0x382838000000ULL, 0x705070000000ULL, 0xe0a0e0000000ULL, 0xc040c0000000ULL, 0x3020300000000ULL, 0x7050700000000ULL,
+    0xe0a0e00000000ULL, 0x1c141c00000000ULL, 0x38283800000000ULL, 0x70507000000000ULL, 0xe0a0e000000000ULL, 0xc040c000000000ULL,
+    0x302030000000000ULL, 0x705070000000000ULL, 0xe0a0e0000000000ULL, 0x1c141c0000000000ULL, 0x3828380000000000ULL,
+    0x7050700000000000ULL, 0xe0a0e00000000000ULL, 0xc040c00000000000ULL, 0x203000000000000ULL, 0x507000000000000ULL,
+    0xa0e000000000000ULL, 0x141c000000000000ULL, 0x2838000000000000ULL, 0x5070000000000000ULL, 0xa0e0000000000000ULL,
+    0x40c0000000000000ULL
+};
+
+//magic bitboards
+
+uint64_t bishopMagics[] = {
+    0x0002020202020200ULL, 0x0002020202020000ULL, 0x0004010202000000ULL, 0x0004040080000000ULL,
+    0x0001104000000000ULL, 0x0000821040000000ULL, 0x0000410410400000ULL, 0x0000104104104000ULL,
+    0x0000040404040400ULL, 0x0000020202020200ULL, 0x0000040102020000ULL, 0x0000040400800000ULL,
+    0x0000011040000000ULL, 0x0000008210400000ULL, 0x0000004104104000ULL, 0x0000002082082000ULL,
+    0x0004000808080800ULL, 0x0002000404040400ULL, 0x0001000202020200ULL, 0x0000800802004000ULL,
+    0x0000800400A00000ULL, 0x0000200100884000ULL, 0x0000400082082000ULL, 0x0000200041041000ULL,
+    0x0002080010101000ULL, 0x0001040008080800ULL, 0x0000208004010400ULL, 0x0000404004010200ULL,
+    0x0000840000802000ULL, 0x0000404002011000ULL, 0x0000808001041000ULL, 0x0000404000820800ULL,
+    0x0001041000202000ULL, 0x0000820800101000ULL, 0x0000104400080800ULL, 0x0000020080080080ULL,
+    0x0000404040040100ULL, 0x0000808100020100ULL, 0x0001010100020800ULL, 0x0000808080010400ULL,
+    0x0000820820004000ULL, 0x0000410410002000ULL, 0x0000082088001000ULL, 0x0000002011000800ULL,
+    0x0000080100400400ULL, 0x0001010101000200ULL, 0x0002020202000400ULL, 0x0001010101000200ULL,
+    0x0000410410400000ULL, 0x0000208208200000ULL, 0x0000002084100000ULL, 0x0000000020880000ULL,
+    0x0000001002020000ULL, 0x0000040408020000ULL, 0x0004040404040000ULL, 0x0002020202020000ULL,
+    0x0000104104104000ULL, 0x0000002082082000ULL, 0x0000000020841000ULL, 0x0000000000208800ULL,
+    0x0000000010020200ULL, 0x0000000404080200ULL, 0x0000040404040400ULL, 0x0002020202020200ULL
+};
+uint64_t rookMagics[] = {
+    0x0080001020400080ULL, 0x0040001000200040ULL, 0x0080081000200080ULL, 0x0080040800100080ULL,
+    0x0080020400080080ULL, 0x0080010200040080ULL, 0x0080008001000200ULL, 0x0080002040800100ULL,
+    0x0000800020400080ULL, 0x0000400020005000ULL, 0x0000801000200080ULL, 0x0000800800100080ULL,
+    0x0000800400080080ULL, 0x0000800200040080ULL, 0x0000800100020080ULL, 0x0000800040800100ULL,
+    0x0000208000400080ULL, 0x0000404000201000ULL, 0x0000808010002000ULL, 0x0000808008001000ULL,
+    0x0000808004000800ULL, 0x0000808002000400ULL, 0x0000010100020004ULL, 0x0000020000408104ULL,
+    0x0000208080004000ULL, 0x0000200040005000ULL, 0x0000100080200080ULL, 0x0000080080100080ULL,
+    0x0000040080080080ULL, 0x0000020080040080ULL, 0x0000010080800200ULL, 0x0000800080004100ULL,
+    0x0000204000800080ULL, 0x0000200040401000ULL, 0x0000100080802000ULL, 0x0000080080801000ULL,
+    0x0000040080800800ULL, 0x0000020080800400ULL, 0x0000020001010004ULL, 0x0000800040800100ULL,
+    0x0000204000808000ULL, 0x0000200040008080ULL, 0x0000100020008080ULL, 0x0000080010008080ULL,
+    0x0000040008008080ULL, 0x0000020004008080ULL, 0x0000010002008080ULL, 0x0000004081020004ULL,
+    0x0000204000800080ULL, 0x0000200040008080ULL, 0x0000100020008080ULL, 0x0000080010008080ULL,
+    0x0000040008008080ULL, 0x0000020004008080ULL, 0x0000800100020080ULL, 0x0000800041000080ULL,
+    0x00FFFCDDFCED714AULL, 0x007FFCDDFCED714AULL, 0x003FFFCDFFD88096ULL, 0x0000040810002101ULL,
+    0x0001000204080011ULL, 0x0001000204000801ULL, 0x0001000082000401ULL, 0x0001FFFAABFAD1A2ULL
+};
+int bishopShifts[] = {
+    58, 59, 59, 59, 59, 59, 59, 58,
+    59, 59, 59, 59, 59, 59, 59, 59,
+    59, 59, 57, 57, 57, 57, 59, 59,
+    59, 59, 57, 55, 55, 57, 59, 59,
+    59, 59, 57, 55, 55, 57, 59, 59,
+    59, 59, 57, 57, 57, 57, 59, 59,
+    59, 59, 59, 59, 59, 59, 59, 59,
+    58, 59, 59, 59, 59, 59, 59, 58
+};
+int rookShifts[] = {
+    52, 53, 53, 53, 53, 53, 53, 52,
+    53, 54, 54, 54, 54, 54, 54, 53,
+    53, 54, 54, 54, 54, 54, 54, 53,
+    53, 54, 54, 54, 54, 54, 54, 53,
+    53, 54, 54, 54, 54, 54, 54, 53,
+    53, 54, 54, 54, 54, 54, 54, 53,
+    53, 54, 54, 54, 54, 54, 54, 53,
+    52, 53, 53, 53, 53, 53, 53, 52
+};
+void freeEverything(void) {
+    for (int i = 0; i < 64; i++) {
+        free(rookAttacks[i]);
+        rookAttacks[i] = NULL;
+        free(bishopAttacks[i]);
+        bishopAttacks[i] = NULL;
     }
-    return generator.tv_nsec;
+    free(rookAttacks);
+    rookAttacks = NULL;
+    free(bishopAttacks);
+    bishopAttacks = NULL;
 }
-uint64_t largeRand(void) {
-    return ((uint64_t)rand() << 48) | ((uint64_t)rand() << 32) | ((uint64_t)rand() << 16) | (uint64_t)rand(); 
+uint64_t randomLong(void) {
+    return (((uint64_t)(rand())) << 48) | (((uint64_t)(rand())) << 32) | (((uint64_t)(rand())) << 16) | ((uint64_t)(rand()));
 }
-int materialWorth(int pieceid) {
-    switch (pieceid) {
-        case 2: return 90;
-        case 3: return -90;
-        case 4: return 50;
-        case 5: return -50;
-        case 6: case 8: return 30;
-        case 7: case 9: return -30;
-        case 10: return 10;
-        case 11: return -10;
+int compareLongs(const void *a, const void *b) {
+    uint64_t arg1 = *(const uint64_t *)a;
+    uint64_t arg2 = *(const uint64_t *)b;
+
+    if (arg1 < arg2) return -1;
+    if (arg1 > arg2) return 1;
+    return 0;
+}
+uint64_t getNanos(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+uint64_t relevantRookMask(int square) {
+    uint64_t mask = 0ULL;
+    int x = square % 8;
+    int y = square / 8;
+    for (int direction = 0; direction < 4; direction++) {
+        int currentX = x;
+        int currentY = y;
+        while (true) {
+            int nextX = currentX + rookDx[direction];
+            int nextY = currentY + rookDy[direction];
+            if (nextX < 0 || nextX >= 8 || nextY < 0 || nextY >= 8) break;
+            // The final square on each ray is not relevant to the hash.
+            if (currentX != x || currentY != y) mask |= 1ULL << (currentX + 8 * currentY);
+            currentX = nextX;
+            currentY = nextY;
+        }
+    }
+    return mask;
+}
+uint64_t relevantBishopMask(int square) {
+    uint64_t mask = 0ULL;
+    int x = square % 8;
+    int y = square / 8;
+    for (int direction = 0; direction < 4; direction++) {
+        int currentX = x;
+        int currentY = y;
+        while (true) {
+            int nextX = currentX + bishopDx[direction];
+            int nextY = currentY + bishopDy[direction];
+            if (nextX < 0 || nextX >= 8 || nextY < 0 || nextY >= 8) break;
+            // The final square on each ray is not relevant to the hash.
+            if (currentX != x || currentY != y) mask |= 1ULL << (currentX + 8 * currentY);
+            currentX = nextX;
+            currentY = nextY;
+        }
+    }
+    return mask;
+}
+uint64_t fillWithRook(int square, uint64_t pieces) {
+    uint64_t output = 1ULL << square;
+    for (int i = 0; i < 4; i++) {
+        int currentX = square % 8 + rookDx[i];
+        int currentY = square / 8 + rookDy[i];
+        while (currentX >= 0 && currentX < 8 && currentY >= 0 && currentY < 8) {
+            uint64_t addition = 1ULL << (currentX + 8 * currentY);
+            output |= addition;
+            if ((addition & pieces) != 0) break;
+            currentX += rookDx[i];
+            currentY += rookDy[i];
+        }
+    }
+    return output;
+}
+uint64_t fillWithBishop(int square, uint64_t pieces) {
+    uint64_t output = 1ULL << square;
+    for (int i = 0; i < 4; i++) {
+        int currentX = square % 8 + bishopDx[i];
+        int currentY = square / 8 + bishopDy[i];
+        while (currentX >= 0 && currentX < 8 && currentY >= 0 && currentY < 8) {
+            uint64_t addition = 1ULL << (currentX + 8 * currentY);
+            output |= addition;
+            if ((addition & pieces) != 0) break;
+            currentX += bishopDx[i];
+            currentY += bishopDy[i];
+        }
+    }
+    return output;
+}
+uint64_t buildCheckRay(int checkOrigin, int piece) {
+    int king = TRAILING_ZEROS(pieceBoard[1 - position[0]]);
+    int deltaX = 0, deltaY = 0;
+    switch (piece) {
+        case 3: case 4:
+            if (getX[king] == getX[checkOrigin-1] || getY[king] == getY[checkOrigin-1])
+            return buildCheckRay(checkOrigin, piece + 2); //rook
+            else return buildCheckRay(checkOrigin, piece + 4); //bishop
+        case 5: case 6:
+            if (getX[king] == getX[checkOrigin-1]) {
+                if (getY[king] > getY[checkOrigin-1]) deltaY = -1;
+                else if (getY[king] < getY[checkOrigin-1]) deltaY = 1;
+            } else if (getY[king] == getY[checkOrigin-1]) {
+                if (getX[king] > getX[checkOrigin-1]) deltaX = -1;
+                else if (getX[king] < getX[checkOrigin-1]) deltaX = 1;
+            }
+            break;
+        case 7: case 8:
+            if (getX[king] > getX[checkOrigin-1]) {
+                if (getY[king] > getY[checkOrigin-1]) {deltaX = -1; deltaY = -1;}
+                else if (getY[king] < getY[checkOrigin-1]) {deltaX = -1; deltaY = 1;}
+            } else if (getX[king] < getX[checkOrigin-1]) {
+                if (getY[king] > getY[checkOrigin-1]) {deltaX = 1; deltaY = -1;}
+                else if (getY[king] < getY[checkOrigin-1]) {deltaX = 1; deltaY = 1;}
+            }
+            break;
+        case 9: case 10: case 11: case 12: return (1ULL << (checkOrigin - 1));
+        default: break;
+    }
+    uint64_t output = 0ULL;
+    int square = king + 1;
+    while (square != checkOrigin) {
+        square += 8 * deltaY + deltaX;
+        output |= (1ULL << (square-1));
+    }
+    return output;
+}
+int occupancyIndexRook(int squareid, uint64_t occupancy) {
+    return (int) (((occupancy & rookRelevant[squareid]) * rookMagics[squareid]) >> rookShifts[squareid]);
+}
+int occupancyIndexBishop(int squareid, uint64_t occupancy) {
+    return (int) (((occupancy & bishopRelevant[squareid]) * bishopMagics[squareid]) >> bishopShifts[squareid]);
+}
+uint64_t expand(uint64_t occupancy, uint64_t mask) {
+    uint64_t m0 = mask;
+    uint64_t mk = ~mask << 1;
+    for (int i = 0; i < 6; i++) {
+        uint64_t mp = mk ^ (mk << 1);
+        mp ^= mp << 2;
+        mp ^= mp << 4;
+        mp ^= mp << 8;
+        mp ^= mp << 16;
+        mp ^= mp << 32;
+        uint64_t mv = mp & mask;
+        expandTemplate[i] = mv;
+        mask = (mask ^ mv) | (mv >> (1 << i));
+        mk &= ~mp;
+    }
+    for (int i = 5; i >= 0; i--) {
+        uint64_t mv = expandTemplate[i];
+        uint64_t t = occupancy << (1 << i);
+        occupancy = (occupancy & ~mv) | (t & mv);
+    }
+    return occupancy & m0;
+}
+uint64_t getBitboard(int square, uint64_t allPieces, int piece) {
+    switch (piece) {
+        case 1: case 2: return kingVision[square];
+        case 3: return getBitboard(square, allPieces, 5) | getBitboard(square, allPieces, 7);
+        case 4: return getBitboard(square, allPieces, 6) | getBitboard(square, allPieces, 8);
+        case 5: case 6: return rookAttacks[square][occupancyIndexRook(square, allPieces)];
+        case 7: case 8: return bishopAttacks[square][occupancyIndexBishop(square, allPieces)];
+        case 9: case 10: return knightVision[square];
+        case 11: return whitePawnVision[square];
+        case 12: return blackPawnVision[square];
+        default: return 0ULL; //placeholder
+    }
+}
+uint64_t getCompositeBitboard(uint64_t squares, uint64_t allPieces) {
+    uint64_t output = 0ULL;
+    while (squares != 0) {
+        int squareid = TRAILING_ZEROS(squares);
+        output |= getBitboard(squareid, allPieces, mailbox[squareid]);
+        squares &= (squares - 1);
+    }
+    return output;
+}
+int translate(int square, int x, int y) {
+    if (getX[square-1] + x > 8 || getX[square-1] + x < 1) {
+        return 0;
+    }
+    if (getY[square-1] + y > 8 || getY[square-1] + y < 1) {
+        return 0;
+    }
+    return square + x + 8 * y;
+}
+char getChar(int piece) {
+    switch (piece) {
+        case 1: return 'K';
+        case 2: return 'k';
+        case 3: return 'Q';
+        case 4: return 'q';
+        case 5: return 'R';
+        case 6: return 'r';
+        case 7: return 'B';
+        case 8: return 'b';
+        case 9: return 'N';
+        case 10: return 'n';
+        case 11: return 'P';
+        case 12: return 'p';
+        default: return '0';
+    }
+}
+int getId(char piece) {
+    switch (piece) {
+        case 'K': return 1;
+        case 'k': return 2;
+        case 'Q': return 3;
+        case 'q': return 4;
+        case 'R': return 5;
+        case 'r': return 6;
+        case 'B': return 7;
+        case 'b': return 8;
+        case 'N': return 9;
+        case 'n': return 10;
+        case 'P': return 11;
+        case 'p': return 12;
         default: return 0;
     }
 }
-uint64_t fill(int square, uint64_t pieces, int pieceType) {
-    int dx[4];
-    int dy[4];
-    if (pieceType == 4 || pieceType == 5) {
-        dx[0] = rookDx[0];
-        dy[0] = rookDy[0];
-        dx[1] = rookDx[1];
-        dy[1] = rookDy[1];
-        dx[2] = rookDx[2];
-        dy[2] = rookDy[2];
-        dx[3] = rookDx[3];
-        dy[3] = rookDy[3];
+bool piecePresent(int piece, int square) {
+    if (square == 0) return false;
+    return (pieceBoard[piece-1] & (1ULL << (square-1))) != 0;
+}
+int extractStart(int compressed) {
+    return (compressed >> 6) + 1;
+}
+int extractEnd(int compressed) {
+    return (compressed & 0x3f) + 1;
+}
+uint32_t compressTranspositionData(int eval, int move, int depth, int bound) {
+    /*
+    Eval: 14 bits
+    Move: 12 bits
+    Depth: 4 bits (max 15)
+    Bound: 2 bits
+    Total: 32 bits
+    */
+    return (uint32_t) ((bound + 1) | ((depth & 15) << 2) | (move << 6) | ((eval + 8192) << 18));
+}
+int extractTranspositionData(uint32_t compressedData, int what) {
+    switch (what) {
+        case 0: return ((int) (compressedData >> 18)) - 8192;
+        case 1: return ((int) (compressedData >> 6)) & 4095;
+        case 2: return ((int) (compressedData >> 2)) & 15;
+        case 3: return ((int) (compressedData & 3)) - 1;
     }
-    else {
-        dx[0] = bishopDx[0];
-        dy[0] = bishopDy[0];
-        dx[1] = bishopDx[1];
-        dy[1] = bishopDy[1];
-        dx[2] = bishopDx[2];
-        dy[2] = bishopDy[2];
-        dx[3] = bishopDx[3];
-        dy[3] = bishopDy[3];
+}
+void storeQuietMove(int move, int depth) {
+    int moveStart = extractStart(move) - 1;
+    int moveEnd = extractEnd(move) - 1;
+    int requiredIndex = (moveStart << 6) | moveEnd;
+    killerMoves[requiredIndex] = true;
+    history[requiredIndex] = MIN(history[requiredIndex] + 1, 500); //store history
+}
+void store(int evaluation, int bestMove, int depth, int bound) {
+    int index = (int)(currentZobrist & 8388607);
+    zobristStorage[index] = currentZobrist;
+    dataStorage[index] = compressTranspositionData(evaluation, bestMove, depth, bound);
+    transpositionOccupied[index] = true;
+}
+int getTranspositionIndex() {
+    int index = (int)(currentZobrist & 8388607);
+    if (transpositionOccupied[index] && currentZobrist == zobristStorage[index]) return index;
+    return -1;
+}
+int compress(int start, int end) {
+    //only takes up 12 bits
+    return ((start - 1) << 6) | (end - 1);
+}
+int bishopPairBonus(bool tactical) {
+    int whiteBishops = POPCOUNT(pieceBoard[6]);
+    int blackBishops = POPCOUNT(pieceBoard[7]);
+    int whiteBonus = (whiteBishops >= 2 && tactical) ? 2 : (whiteBishops >= 2 && !tactical) ? 1 : 0;
+    int blackBonus = (blackBishops >= 2 && tactical) ? -2 : (blackBishops >= 2 && !tactical) ? -1 : 0;
+    return whiteBonus + blackBonus;
+}
+int activePieces() {
+    //test if both sides have a lot of really active pieces
+    //if true, then currentCount gives priority to piece activity, king safety, bishop pair, active rooks,
+    //if not, give priority to space, outposts
+    int reallyActive = 0;
+    uint64_t whitePieces = whitePieceSquares;
+    uint64_t blackPieces = blackPieceSquares;
+    while (whitePieces != 0) {
+        if (pieceActivity[TRAILING_ZEROS(whitePieces)] >= 8) reallyActive++;
+        whitePieces &= (whitePieces-1);
     }
-    uint64_t output = u << square;
-    for (int i = 0; i < 4; i++) {
-        int currentX = GET_X(square) + dx[i];
-        int currentY = GET_Y(square) + dy[i];
-        while (currentX >= 0 && currentX < 8 && currentY >= 0 && currentY < 8) {
-            uint64_t addition = 1L << (currentX + 8 * currentY);
-            output |= addition;
-            if ((addition & pieces) != 0) break;
-            currentX += dx[i];
-            currentY += dy[i];
-        }
+    while (blackPieces != 0) {
+        if (pieceActivity[TRAILING_ZEROS(blackPieces)] <= -8) reallyActive++;
+        blackPieces &= (blackPieces-1);
+    }
+    return reallyActive;
+}
+int getPawnBits() {
+    int output = 0;
+    for (int i = 0; i < 8; i++) {
+        if (whitePawnFiles[i]) output |= (1 << i);
+        if (blackPawnFiles[i]) output |= (1 << (i + 8));
     }
     return output;
 }
-int occupancyIndex(uint64_t occupancy, uint64_t mask) {
-    int index = 0, bitIndex = 0;
-    while (mask != 0) {
-        uint64_t bit = mask & (-mask);
-        if ((occupancy & bit) != 0) index |= 1 << bitIndex;
-        mask ^= bit;
-        bitIndex++;
-    }
-    return index;
-}
-uint64_t getBitboard(int square, uint64_t pieces, int piece) {
-    switch (piece) {
-        case 0: case 1: return kingVision[square];
-        case 2: case 3: return (getBitboard(square, pieces, 4) | getBitboard(square, pieces, 6));
-        case 4: case 5: return rookAttacks[square][occupancyIndex(pieces, rookVision[square])];
-        case 6: case 7: return bishopAttacks[square][occupancyIndex(pieces, bishopVision[square])];
-        case 8: case 9: return knightVision[square];
-        case 10: return whitePawnVision[square];
-        case 11: return blackPawnVision[square];
-        default: return 0U;
-    }
-}
-int countNonzeros(int* array, int size) {
-    //COULD BE NULL
-    if (array == NULL) return 0;
-    int count = 0;
-    for (int i = 0; i < size; i++) {
-        if (array[i] != 0) count++;
-    }
-    return count;
-}
-int translate(int square, int x, int y) {
-    int squareX = GET_X(square);
-    int squareY = GET_Y(square);
-    squareX += x;
-    squareY += y;
-    if (squareX < 0 || squareX >= 8 || squareY < 0 || squareY >= 8) return -1;
-    return 8 * squareY + squareX;
-}
-int compress(Move move) {
-    return (move.end << 4) + move.start;
-}
-Move extract(int compressed) {
-    Move output;
-    output.start = compressed % 64;
-    output.end = compressed / 64;
-    return output;
-}
-int* getHistory(void) {
-    if (historyStored == 0) return NULL;
-    size_t sizeNeeded = (size_t)(historyStored);
-    int* out = (int*)malloc(sizeNeeded * sizeof(int));
-    if (out == NULL) {
-        printf("HEAP IS FULL");
-        exit(1);
-    }
-    for (size_t i = 0; i < sizeNeeded; i++) {
-        out[i] = history[(int)(i)][0];
-    }
-    return out;
-}
-void storeQuietMove(Move move, int depth) {
-    int compressed = compress(move);
-    for (int i = 0; i < 50; i++) {
-        if (killerMoves[i] == 0) {
-            killerMoves[i] = compressed;
-            break;
+int currentCount() {
+    for (int i = 0; i < 64; i++) kingSafety[i] = 0;
+    int whiteKingSquare = TRAILING_ZEROS(pieceBoard[0]);
+    int blackKingSquare = TRAILING_ZEROS(pieceBoard[1]);
+    float whiteKingDistance = distanceToCenter[whiteKingSquare];
+    float blackKingDistance = distanceToCenter[blackKingSquare];
+    float whiteKingActivity = 2 * (10 - whiteKingDistance * 1.7f) * currentEndgamePercent;
+    float blackKingActivity = -2 * (10 - blackKingDistance * 1.7f) * currentEndgamePercent;
+    float whiteKingSafety = 2 * (10 - whiteKingDistance * 1.7f) * (1 - currentEndgamePercent);
+    float blackKingSafety = -2 * (10 - blackKingDistance * 1.7f) * (1 - currentEndgamePercent);
+    uint64_t blackPiecesClose = blackPieceSquares & quadrantref[quadrant[whiteKingSquare]-1];
+    uint64_t whitePiecesClose = whitePieceSquares & quadrantref[quadrant[blackKingSquare]-1];
+    //only include super close pieces
+    while (blackPiecesClose != 0) {
+        int squareid = TRAILING_ZEROS(blackPiecesClose);
+        int newPiece = mailbox[squareid];
+        uint64_t thatPieceVision = getBitboard(squareid, pieceSquares, newPiece);
+        while (thatPieceVision != 0) {
+            int squareSeen = TRAILING_ZEROS(thatPieceVision);
+            //factor in how far away squareSeen is to the king and how powerful the seeing piece is
+            whiteKingSafety -= safetyMultipliers[whiteKingSquare][squareSeen][newPiece];
+            thatPieceVision &= (thatPieceVision - 1);
         }
+        blackPiecesClose &= (blackPiecesClose - 1);
     }
-    //store history
-    int index = -1;
-    for (int i = 0; i < historyStored; i++) {
-        if (history[i][0] == compressed) {
-            index = i;
-            break;
+    while (whitePiecesClose != 0) {
+        int squareid = TRAILING_ZEROS(whitePiecesClose);
+        int newPiece = mailbox[squareid];
+        int worth = ABS(materialWorth[newPiece]);
+        uint64_t thatPieceVision = getBitboard(squareid, pieceSquares, newPiece);
+        while (thatPieceVision != 0) {
+            int squareSeen = TRAILING_ZEROS(thatPieceVision);
+            //factor in how far away squareSeen is to the king and how powerful the seeing piece is
+            blackKingSafety += safetyMultipliers[blackKingSquare][squareSeen][newPiece];
+            thatPieceVision &= (thatPieceVision - 1);
         }
+        whitePiecesClose &= (whitePiecesClose - 1);
     }
-    if (index == -1) {
-        history[historyStored][0] = compressed;
-        historyStored++;
-    } else {
-        int where = countNonzeros(&(history[index][0]), 10);
-        if (where != 10) {
-            history[index][where] = compressed;
-        }
-    }
-}
-int store(int evaluation, Move bestMove, int depth, int bound) {
-    if (slot >= SPACE_SIZE) {
-        printf("Out of space...");
-        return 1;
-    }
-    storage[slot].zobrist = currentZobrist;
-    storage[slot].eval = evaluation;
-    storage[slot].move = bestMove;
-    storage[slot].depth = depth;
-    storage[slot++].bound = bound;
-    return 0;
-}
-Info* getInfo(void) {
-    static Info out;
-    for (int i = 0; i < slot; i++) {
-        if (currentZobrist == storage[i].zobrist) {
-            out.zobrist = currentZobrist;
-            out.eval = storage[i].eval;
-            out.move = storage[i].move;
-            out.depth = storage[i].depth;
-            out.bound = storage[i].bound;
-            return &out;
-        }
-    }
-    return NULL;
-}
-int activePieces(void) {
-    int activePieces = 0;
+    kingSafety[whiteKingSquare] = round(whiteKingActivity + whiteKingSafety);
+    kingSafety[blackKingSquare] = round(blackKingActivity + blackKingSafety);       
+    int outputTactical = 0;
+    int outputNontactical = 0;
+    int materialDifferential = 0;
+    float activePiecesModifier = MIN(activePieces(), 4) / 4.0f;
     for (int i = 0; i < 64; i++) {
-        if (metrics.pieceActivity[i] > 8) activePieces++;
+        outputTactical += pieceActivity[i] + centralControl[i]
+        + kingSafety[i] + rooksSeventh[i] + (space[i] + outposts[i]) / 3;
+        outputNontactical += centralControl[i] + space[i] + outposts[i]
+        + (pieceActivity[i] + kingSafety[i] + rooksSeventh[i]) / 3;
+        materialDifferential += material[i];
     }
-    return activePieces;
+    int tacticalOutput = outputTactical + ((position[0] == 1) ? 1 : -1) + bishopPairBonus(true);
+    int nontacticalOutput = outputNontactical + ((position[0] == 1) ? 1 : -1) + bishopPairBonus(false);
+    //material matters more in the endgame
+    float materialModifier = 1 + currentEndgamePercent;
+    if ((pieceBoard[2] | pieceBoard[3] | pieceBoard[4] | pieceBoard[5]) == 0) {
+        if ((pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]) == 0) {
+            //pawn endgame, any material advantage is practically decisive
+            materialModifier = 5;
+        }
+        //minor piece endgame, any material advantage is very important
+        materialModifier = 3;
+    }
+    float subtotal = activePiecesModifier * tacticalOutput
+    + (1 - activePiecesModifier) * nontacticalOutput+ materialDifferential * materialModifier;
+    for (int i = 0; i < 8; i++) {
+        whitePawnFiles[i] = (pieceBoard[10] & fileref[i]) != 0;
+        blackPawnFiles[i] = (pieceBoard[11] & fileref[i]) != 0;
+    }
+    int p = getPawnBits();
+    uint64_t whitePassers = pieceBoard[10] & passedPawnRef[p][0];
+    uint64_t blackPassers = pieceBoard[11] & passedPawnRef[p][1];
+    uint64_t whiteCandidates = pieceBoard[10] & passedPawnRef[p][2];
+    uint64_t blackCandidates = pieceBoard[11] & passedPawnRef[p][3];
+    uint64_t whiteHelpers = pieceBoard[10] & passedPawnRef[p][4];
+    uint64_t blackHelpers = pieceBoard[11] & passedPawnRef[p][5];
+    while (whitePassers != 0) {
+        int square = TRAILING_ZEROS(whitePassers) + 1;
+        subtotal += 0.5 * getY[square-1] * getY[square-1] * currentEndgamePercent;
+        whitePassers &= (whitePassers - 1);
+    }
+    while (whiteCandidates != 0) {
+        int square = TRAILING_ZEROS(whiteCandidates) + 1;
+        subtotal += 0.3 * getY[square-1] * getY[square-1] * currentEndgamePercent;
+        whiteCandidates &= (whiteCandidates - 1);
+    }
+    while (whiteHelpers != 0) {
+        int square = TRAILING_ZEROS(whiteHelpers) + 1;
+        subtotal += 0.2 * getY[square-1] * getY[square-1] * currentEndgamePercent;
+        whiteHelpers &= (whiteHelpers - 1);
+    }
+    while (blackPassers != 0) {
+        int square = TRAILING_ZEROS(blackPassers) + 1;
+        subtotal -= 0.5 * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
+        blackPassers &= (blackPassers - 1);
+    }
+    while (blackCandidates != 0) {
+        int square = TRAILING_ZEROS(blackCandidates) + 1;
+        subtotal -= 0.3 * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
+        blackCandidates &= (blackCandidates - 1);
+    }
+    while (blackHelpers != 0) {
+        int square = TRAILING_ZEROS(blackHelpers) + 1;
+        subtotal -= 0.2 * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
+        blackHelpers &= (blackHelpers - 1);
+    }
+    /* Pawn structure considerations:
+    - central isolated pawn: penalty 0.2, if the square in front is occupied by a knight, penalty 0.5
+    - doubled pawns: penalty 0.3
+    - tripled pawns (or more): penalty 0.7
+    - central pawn duo: reward 0.6
+    */
+    for (int i = 0; i < 8; i++) {
+        int whitePawnStack = POPCOUNT(pieceBoard[10] & fileref[i]);
+        int blackPawnStack = POPCOUNT(pieceBoard[11] & fileref[i]);
+        if (whitePawnStack == 2) subtotal -= 3;
+        else if (whitePawnStack >= 3) subtotal -= 7;
+        if (blackPawnStack == 2) subtotal += 3;
+        else if (blackPawnStack >= 3) subtotal += 7;
+    }
+    uint64_t whitePawnsToConsider = pieceBoard[10] & 0x3c3c3c3c0000ULL;
+    uint64_t blackPawnsToConsider = pieceBoard[11] & 0x3c3c3c3c0000ULL;
+    while (whitePawnsToConsider != 0) {
+        int square = TRAILING_ZEROS(whitePawnsToConsider) + 1;
+        int file = getX[square-1];
+        //will NEVER throw array index out of bounds exception because only central files are considered
+        if ((pieceBoard[10] & fileref[file]) == 0 && (pieceBoard[10] & fileref[file-2]) == 0) {
+            if ((pieceBoard[9] & (1ULL << (square + 7))) == 0) subtotal -= 5;
+            else subtotal -= 2;
+        }
+        whitePawnsToConsider &= (whitePawnsToConsider - 1);
+    }
+    while (blackPawnsToConsider != 0) {
+        int square = TRAILING_ZEROS(blackPawnsToConsider) + 1;
+        int file = getX[square-1];
+        if ((pieceBoard[11] & fileref[file]) == 0 && (pieceBoard[11] & fileref[file-2]) == 0) {
+            if ((pieceBoard[8] & (1ULL << (square - 9))) == 0) subtotal += 5;
+            else subtotal += 2;
+        }
+        blackPawnsToConsider &= (blackPawnsToConsider - 1);
+    }
+    if ((pieceBoard[10] & (1ULL << 27)) != 0 && (pieceBoard[10] & (1ULL << 28)) != 0) subtotal += 6;
+    if ((pieceBoard[11] & (1ULL << 35)) != 0 && (pieceBoard[11] & (1ULL << 36)) != 0) subtotal -= 6;
+    return round(subtotal);
 }
-uint64_t occupiedSquares(int color) {
-    if (color == 2) return occupiedSquares(1) | occupiedSquares(0);
-    if (color) return pieceBoard[0] | pieceBoard[2] | pieceBoard[4] | pieceBoard[6] | pieceBoard[8] | pieceBoard[10];
-    return pieceBoard[1] | pieceBoard[3] | pieceBoard[5] | pieceBoard[7] | pieceBoard[9] | pieceBoard[11];
+uint64_t getWhiteHoles(uint64_t whitePawns) {
+    //en passant doesn't affect holes
+    uint64_t whiteHoles = 0ULL;
+    //third rank holes
+    if ((whitePawns & 0x200ULL) == 0) whiteHoles |= 0x10000ULL;
+    if ((whitePawns & 0x500ULL) == 0) whiteHoles |= 0x20000ULL;
+    if ((whitePawns & 0xa00ULL) == 0) whiteHoles |= 0x40000ULL;
+    if ((whitePawns & 0x1400ULL) == 0) whiteHoles |= 0x80000ULL;
+    if ((whitePawns & 0x2800ULL) == 0) whiteHoles |= 0x100000ULL;
+    if ((whitePawns & 0x5000ULL) == 0) whiteHoles |= 0x200000ULL;
+    if ((whitePawns & 0xa000ULL) == 0) whiteHoles |= 0x400000ULL;
+    if ((whitePawns & 0x4000ULL) == 0) whiteHoles |= 0x800000ULL;
+    //fourth rank holes
+    if ((whitePawns & 0x20200ULL) == 0) whiteHoles |= 0x1000000ULL;
+    //pawn on b2 still has the POTENTIAL to control a4, even if it doesn't right now
+    //a hole is a square that can't ever be controlled by a pawn without pawn-captures
+    if ((whitePawns & 0x50500ULL) == 0) whiteHoles |= 0x2000000ULL;
+    if ((whitePawns & 0xa0a00ULL) == 0) whiteHoles |= 0x4000000ULL;
+    if ((whitePawns & 0x1414000ULL) == 0) whiteHoles |= 0x8000000ULL;
+    if ((whitePawns & 0x2828000ULL) == 0) whiteHoles |= 0x10000000ULL;
+    if ((whitePawns & 0x5050000ULL) == 0) whiteHoles |= 0x20000000ULL;
+    if ((whitePawns & 0xa0a0000ULL) == 0) whiteHoles |= 0x40000000ULL;
+    if ((whitePawns & 0x4040000ULL) == 0) whiteHoles |= 0x80000000ULL;
+    return whiteHoles;
 }
-int isEmpty(int square) {
-    return (occupiedSquares(2) & (u << square)) == 0;
+uint64_t getBlackHoles(uint64_t blackPawns) {
+    uint64_t blackHoles = 0ULL;
+    //third rank holes
+    if ((blackPawns & 0x2000000000000ULL) == 0) blackHoles |= 0x10000000000ULL;
+    if ((blackPawns & 0x5000000000000ULL) == 0) blackHoles |= 0x20000000000ULL;
+    if ((blackPawns & 0xa000000000000ULL) == 0) blackHoles |= 0x40000000000ULL;
+    if ((blackPawns & 0x14000000000000ULL) == 0) blackHoles |= 0x80000000000ULL;
+    if ((blackPawns & 0x28000000000000ULL) == 0) blackHoles |= 0x100000000000ULL;
+    if ((blackPawns & 0x50000000000000ULL) == 0) blackHoles |= 0x200000000000ULL;
+    if ((blackPawns & 0xa0000000000000ULL) == 0) blackHoles |= 0x400000000000ULL;
+    if ((blackPawns & 0x40000000000000ULL) == 0) blackHoles |= 0x800000000000ULL;
+    //fourth rank holes
+    if ((blackPawns & 0x2020000000000ULL) == 0) blackHoles |= 0x100000000ULL;
+    if ((blackPawns & 0x5050000000000ULL) == 0) blackHoles |= 0x200000000ULL;
+    if ((blackPawns & 0xa0a0000000000ULL) == 0) blackHoles |= 0x400000000ULL;
+    if ((blackPawns & 0x141400000000000ULL) == 0) blackHoles |= 0x800000000ULL;
+    if ((blackPawns & 0x282800000000000ULL) == 0) blackHoles |= 0x1000000000ULL;
+    if ((blackPawns & 0x505000000000000ULL) == 0) blackHoles |= 0x2000000000ULL;
+    if ((blackPawns & 0xa0a000000000000ULL) == 0) blackHoles |= 0x4000000000ULL;
+    if ((blackPawns & 0x404000000000000ULL) == 0) blackHoles |= 0x8000000000ULL;
+    return blackHoles;
 }
-int piecePresent(int square, int pieceid) {
-    return (pieceBoard[pieceid] & (u << square)) != 0;
+bool inCheck() {
+    int kingSquare = TRAILING_ZEROS(pieceBoard[1 - position[0]]);
+    if (position[0] == 1) {
+        if ((getBitboard(kingSquare, pieceSquares, 6) & (pieceBoard[5] | pieceBoard[3])) != 0) return true;
+        if ((getBitboard(kingSquare, pieceSquares, 8) & (pieceBoard[7] | pieceBoard[3])) != 0) return true;
+        if ((getBitboard(kingSquare, pieceSquares, 10) & pieceBoard[9]) != 0) return true;
+        if ((getBitboard(kingSquare, pieceSquares, 11) & pieceBoard[11]) != 0) return true;
+    } else {
+        if ((getBitboard(kingSquare, pieceSquares, 5) & (pieceBoard[4] | pieceBoard[2])) != 0) return true;
+        if ((getBitboard(kingSquare, pieceSquares, 7) & (pieceBoard[6] | pieceBoard[2])) != 0) return true;
+        if ((getBitboard(kingSquare, pieceSquares, 9) & pieceBoard[8]) != 0) return true;
+        if ((getBitboard(kingSquare, pieceSquares, 12) & pieceBoard[10]) != 0) return true;
+    }
+    return false;
 }
-int kingSquare(int color) {
-    return TRAILING_ZEROS(pieceBoard[1-color]);
+uint64_t checkPieces() {
+    //returns checking pieces
+    uint64_t output = 0ULL;
+    uint64_t opposingPieces = enemyPieceSquares;
+    uint64_t kingBit = pieceBoard[1 - position[0]];
+    while (opposingPieces != 0) {
+        int squareid = TRAILING_ZEROS(opposingPieces);
+        if ((getBitboard(squareid, pieceSquares, mailbox[squareid]) & kingBit) != 0) output |= (opposingPieces & (-opposingPieces));
+        opposingPieces &= (opposingPieces - 1);
+    }
+    return output;
+}
+void update(int square) {
+    pieceActivity[square-1] = 0;
+    material[square-1] = 0;
+    centralControl[square-1] = 0;
+    space[square-1] = 0;
+    rooksSeventh[square-1] = 0;
+    outposts[square-1] = 0;
+    int piece = mailbox[square-1];
+    if (piece == 0) return;
+    int modifier = (piece % 2 == 1) ? 1 : -1;
+    int x = getX[square-1];
+    int y = getY[square-1];
+    uint64_t controlledByEnemyPawns = (piece % 2 == 1) ? getCompositeBitboard(pieceBoard[11], 0ULL) : getCompositeBitboard(pieceBoard[10], 0ULL);
+    uint64_t pieceVision = getBitboard(square-1, pieceSquares, piece);
+    if ((pieceVision & (1ULL << 27)) != 0 && piece != 1 && piece != 2)
+    centralControl[square-1] = centralControl[square-1] + modifier;
+    if ((pieceVision & (1ULL << 28)) != 0 && piece != 1 && piece != 2)
+    centralControl[square-1] = centralControl[square-1] + modifier;
+    if ((pieceVision & (1ULL << 35)) != 0 && piece != 1 && piece != 2)
+    centralControl[square-1] = centralControl[square-1] + modifier;
+    if ((pieceVision & (1ULL << 36)) != 0 && piece != 1 && piece != 2)
+    centralControl[square-1] = centralControl[square-1] + modifier;
+    material[square-1] = materialWorth[piece];
+    int addition;
+    switch (piece) {
+        case 3:
+        case 4:
+            pieceActivity[square-1] = modifier * (POPCOUNT(pieceVision & (~controlledByEnemyPawns)) / 2);
+            break;
+        case 5:
+            pieceActivity[square-1] = modifier * POPCOUNT(pieceVision & (~controlledByEnemyPawns));
+            if (getY[square-1] == 7) rooksSeventh[square-1] = 15;
+            if (getY[square-1] == 6 || getY[square-1] == 8) rooksSeventh[square-1] = 5;
+            break;
+        case 6:
+            pieceActivity[square-1] = modifier * POPCOUNT(pieceVision & (~controlledByEnemyPawns));
+            if (getY[square-1] == 2) rooksSeventh[square-1] = -15;
+            if (getY[square-1] == 3 || getY[square-1] == 1) rooksSeventh[square-1] = -5;
+            break;
+        case 7:
+            pieceActivity[square-1] = modifier * POPCOUNT(pieceVision & (~controlledByEnemyPawns));
+            if ((square == 36 || square == 37) && ((1ULL << (square - 1))
+            & blackHoleRef[(int)((pieceBoard[11] & 0xffff0000000000ULL) >> 40)]) != 0) {
+                if (piecePresent(11, translateSquare[square-1][7])
+                || piecePresent(11, translateSquare[square-1][5]))
+                outposts[square-1] = (getX[square-1] >= 3 && getX[square-1] <= 6) ? 4 : 2;
+            }
+            break;
+        case 8:
+            pieceActivity[square-1] = modifier * POPCOUNT(pieceVision & (~controlledByEnemyPawns));
+            if ((square == 28 || square == 29) && ((1ULL << (square - 1))
+            & whiteHoleRef[(int)((pieceBoard[10] & 0xffff00ULL) >> 8)]) != 0) {
+                if (piecePresent(12, translateSquare[square-1][1])
+                || piecePresent(12, translateSquare[square-1][3]))
+                outposts[square-1] = (getX[square-1] >= 3 && getX[square-1] <= 6) ? -4 : -2;
+            }
+            break;
+        case 9:
+            pieceActivity[square-1] = modifier * knightBonus[square-1];
+            if (((1ULL << (square - 1)) & blackHoleRef[(int)((pieceBoard[11] & 0xffff0000000000ULL) >> 40)]) != 0) {
+                if (piecePresent(11, translateSquare[square-1][7])
+                || piecePresent(11, translateSquare[square-1][5]))
+                outposts[square-1] = (getX[square-1] >= 3 && getX[square-1] <= 6) ? 10 : 5;
+                else outposts[square-1] = (getX[square-1] >= 3 && getX[square-1] <= 6) ? 5 : 3;
+            }
+            break;
+        case 10:
+            int equivalentY = 9 - getY[square-1];
+            int equivalent = getX[square-1] + 8 * (equivalentY - 1);
+            pieceActivity[square-1] = modifier * knightBonus[equivalent-1];
+            if (((1ULL << (square - 1)) & whiteHoleRef[(int)((pieceBoard[10] & 0xffff00ULL) >> 8)]) != 0) {
+                if (piecePresent(12, translateSquare[square-1][1])
+                || piecePresent(12, translateSquare[square-1][3]))
+                outposts[square-1] = (getX[square-1] >= 3 && getX[square-1] <= 6) ? -10 : -5;
+                else outposts[square-1] = (getX[square-1] >= 3 && getX[square-1] <= 6) ? -5 : -3;
+            }
+            break;
+        case 11:
+            addition = getY[square-1] * getY[square-1];
+            if (currentEndgamePercent > 0.9) {
+                //outside passed pawns are super valuable in the endgame
+                switch (getX[square-1]) {
+                    case 3:
+                    case 6:
+                        space[square-1] = round(addition / 12.0f);
+                        break;
+                    case 4:
+                    case 5:
+                        space[square-1] = round(addition / 7.0f);
+                        break;
+                    default:
+                        space[square-1] = round(addition / 4.0f);
+                        break;
+                }
+            } else {
+                //central space is more valuable in the middlegame
+                switch (getX[square-1]) {
+                    case 3:
+                    case 6:
+                        space[square-1] = round(addition / 4.0f);
+                        break;
+                    case 4:
+                    case 5:
+                        space[square-1] = round(addition / 7.0f);
+                        break;
+                    default:
+                        space[square-1] = round(addition / 12.0f);
+                        break;
+                }
+            }
+            break;
+        case 12:
+            addition = -1 * (9 - getY[square-1]) * (9 - getY[square-1]);
+            if (currentEndgamePercent > 0.9) {
+                //outside passed pawns are super valuable in the endgame
+                switch (getX[square-1]) {
+                    case 3:
+                    case 6:
+                        space[square-1] = round(addition / 12.0f);
+                        break;
+                    case 4:
+                    case 5:
+                        space[square-1] = round(addition / 7.0f);
+                        break;
+                    default:
+                        space[square-1] = round(addition / 4.0f);
+                        break;
+                }
+            } else {
+                //central space is more valuable in the middlegame
+                switch (getX[square-1]) {
+                    case 3:
+                    case 6:
+                        space[square-1] = round(addition / 4.0f);
+                        break;
+                    case 4:
+                    case 5:
+                        space[square-1] = round(addition / 7.0f);
+                        break;
+                    default:
+                        space[square-1] = round(addition / 12.0f);
+                        break;
+                }
+            }
+            break;
+        default:
+            break;
+    }
+}
+void updateEvaluation(uint64_t squares) {
+    while (squares != 0) {
+        update(TRAILING_ZEROS(squares) + 1);
+        squares &= (squares - 1);
+    }
+}
+void updateEndgamePercent() {
+    int endgameScore = 0;
+    endgameScore += POPCOUNT(pieceBoard[2] | pieceBoard[3]) * 400; //queens
+    endgameScore += POPCOUNT(pieceBoard[4] | pieceBoard[5]) * 200; //rooks
+    endgameScore += POPCOUNT(pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]) * 50; //bishops and knights
+    currentEndgamePercent = 1.0f - MIN(1000.0f, endgameScore) / 1000.0f;
+}
+uint64_t occupiedSquares(bool color) {
+    return (color ? (
+        pieceBoard[0] | pieceBoard[2] | pieceBoard[4] | pieceBoard[6] | pieceBoard[8] | pieceBoard[10]
+    ) : (
+        pieceBoard[1] | pieceBoard[3] | pieceBoard[5] | pieceBoard[7] | pieceBoard[9] | pieceBoard[11]
+    ));
+}
+bool isEmpty(int square) {
+    return (pieceSquares & (1ULL << (square-1))) == 0;
 }
 int sizeOfKingBox(int checkmateMode) {
-    if ((checkmateMode > 0) != posData.toMove) return 0;
-    int enemyKing = kingSquare(1 - posData.toMove);
+    if ((checkmateMode > 0) != (position[0] == 1)) return 0;
+    int enemyKing = TRAILING_ZEROS(pieceBoard[1-position[0]]);
     uint64_t heavyPieces = (checkmateMode > 0) ? (pieceBoard[2] | pieceBoard[4]) : (pieceBoard[3] | pieceBoard[5]);
-    uint64_t controlledBits = 0U;
+    uint64_t controlledBits = 0ULL;
     uint64_t heavyCopy = heavyPieces;
     while (heavyCopy != 0) {
-        controlledBits |= getBitboard(TRAILING_ZEROS(heavyCopy), occupiedSquares(2), mailbox[TRAILING_ZEROS(heavyCopy)]);
-        heavyCopy &= (heavyCopy - 1);
+        controlledBits |= getBitboard(TRAILING_ZEROS(heavyCopy), pieceSquares, 5);
+        heavyCopy &= (heavyCopy-1);
     }
     int currentX, currentY, currentSquare, sizeX = 1, sizeY = 1;
     uint64_t currentBit;
-    int kingX = GET_X(enemyKing);
-    int kingY = GET_Y(enemyKing);
+    int kingX = getX[enemyKing]-1;
+    int kingY = getY[enemyKing]-1;
     for (int i = 0; i < 4; i++) {
         currentX = kingX;
         currentY = kingY;
         currentSquare = currentY * 8 + currentX;
-        currentBit = u << currentSquare;
+        currentBit = 1ULL << currentSquare;
         while (currentX >= 0 && currentX < 8 && currentY >= 0 && currentY < 8 && (currentBit & controlledBits) == 0) {
             if (currentSquare != enemyKing) {
                 if (i % 2 == 0) sizeX++;
@@ -416,761 +1000,1381 @@ int sizeOfKingBox(int checkmateMode) {
             currentX += rookDx[i];
             currentY += rookDy[i];
             currentSquare = currentY * 8 + currentX;
-            currentBit = 1L << currentSquare;
+            currentBit = 1ULL << currentSquare;
         }
     }
     return sizeX * sizeY;
 }
-int isTacticalMove(Move move) {
-    int piece = mailbox[move.start];
-    if (move.end == posData.epSquare && (piece == 10 || piece == 11)) return 1;
-    if (piece == 10 && move.end >= 56) return 1;
-    if (piece == 11 && move.end < 8) return 1;
-    return !isEmpty(move.end);
-}
-int sufficientMaterial(void) {
-    if (pieceBoard[2] | pieceBoard[3] | pieceBoard[4] | pieceBoard[5] | pieceBoard[10] | pieceBoard[11] == 0) {
-        if ((pieceBoard[6] | pieceBoard[8]) != 0 && (pieceBoard[7] | pieceBoard[9]) != 0) return 1;
-        if (BIT_COUNT(pieceBoard[6] | pieceBoard[8]) > 2 && pieceBoard[6] != 0) return 1;
-        if (BIT_COUNT(pieceBoard[7] | pieceBoard[9]) > 2 && pieceBoard[7] != 0) return 1;
-        return 0;
-    }
-    return 1;
-}
-double percentEndgame(void) {
-    int endgameScore = 0; //the higher, the less of an endgame it is, above 1000 it's a middlegame
-    endgameScore += BIT_COUNT(pieceBoard[2] | pieceBoard[3]) * 400; //queens
-    endgameScore += BIT_COUNT(pieceBoard[4] | pieceBoard[5]) * 200; //rooks
-    endgameScore += BIT_COUNT(pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]) * 50; //bishops and knights
-    double output = 1.0 - (endgameScore / 1000.0);
-    return (output < 0) ? 0.0 : output;
-}
-int pawnEndgame(void) {
-    //if true, zugzwang may happen at some point -> cancel the null move prune
-    return (pieceBoard[2] | pieceBoard[3] | pieceBoard[4] | pieceBoard[5] | pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]) == 0;
-}
-int simpleCheckmate(void) {
-    //0 = no, 1 = ladder - white, 2 = white with queen, 3 = white with rook, -1 = ladder - black, -2 = black with queen, -3 = black with rook
-    if ((pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9] | pieceBoard[10] | pieceBoard[11]) != 0) return 0;
-    int whiteQueens = BIT_COUNT(pieceBoard[2]);
-    int blackQueens = BIT_COUNT(pieceBoard[3]);
-    int whiteRooks = BIT_COUNT(pieceBoard[4]);
-    int blackRooks = BIT_COUNT(pieceBoard[5]);
-    int whiteHeavyPieces = whiteQueens + whiteRooks;
-    int blackHeavyPieces = blackQueens + blackRooks;
-    if (whiteHeavyPieces > 0 && blackHeavyPieces > 0) return 0;
-    if (whiteHeavyPieces > 1) return 1;
-    if (blackHeavyPieces > 1) return -1;
-    if (whiteQueens > 0) return 2;
-    if (blackQueens > 0) return -2;
-    if (whiteRooks > 0) return 3;
-    if (blackRooks > 0) return -3;
-    return 0;
-}
-char (*parseSquareId(int squareid) )[3] {
-    static char out[3];
-    out[0] = GET_X(squareid) + 97;
-    out[1] = GET_Y(squareid) + 49;
-    out[2] = '\0';
-    return &out;
-}
-void update(uint64_t squares) {
-    if (BIT_COUNT(squares) > 1) {
-        uint64_t squaresCopy = squares;
-        while (squaresCopy != 0) {
-            update(squaresCopy & (-squaresCopy));
-            squaresCopy &= (squaresCopy - 1);
+uint64_t legalMovesBasic(int square) {
+    uint64_t output = 0ULL;
+    int piece = mailbox[square-1];
+    bool color = COLOR(piece);
+    if (piece == 11) {
+        //pawn
+        int candidate = translateSquare[square-1][1];
+        int occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+        if (candidate != 0 && occupied != 0 && COLOR(occupied) != color && occupied != 2) {
+            output |= (1ULL << (candidate-1));
         }
-    } else if (BIT_COUNT(squares) == 1) {
-        int square = TRAILING_ZEROS(squares);
-        int piece = mailbox[square];
-        if (piece == -1) return;
-        int color = COLOR(piece);
-        metrics.material[square] = materialWorth(piece);
-        int modifier = color ? 1 : -1;
-        int sameColorPawn = color ? 10 : 11;
-        uint64_t pieceVision = getBitboard(square, occupiedSquares(2), piece);
-        if ((pieceVision & (u << 27)) != 0 && piece != 0 && piece != 1) metrics.centralControl[square] += modifier;
-        if ((pieceVision & (u << 28)) != 0 && piece != 0 && piece != 1) metrics.centralControl[square] += modifier;
-        if ((pieceVision & (u << 35)) != 0 && piece != 0 && piece != 1) metrics.centralControl[square] += modifier;
-        if ((pieceVision & (u << 36)) != 0 && piece != 0 && piece != 1) metrics.centralControl[square] += modifier;
-        if (piece == 0 || piece == 1) {
-            double endgameMod = percentEndgame();
-            double kingDistance = DISTANCE_SQUARED(GET_X(square), GET_Y(square), 4.5, 4.5);
-            metrics.pieceActivity[square] = round(modifier * (10 - kingDistance * 1.7) * endgameMod);
-            int pawnShield = 0;
-            if (piecePresent(sameColorPawn, translate(square, 0, modifier))) pawnShield += 10;
-            if (piecePresent(sameColorPawn, translate(square, 1, modifier))) pawnShield += 5;
-            if (piecePresent(sameColorPawn, translate(square, -1, modifier))) pawnShield += 5;
-            metrics.kingSafety[square] = round(modifier * pawnShield * (1 - endgameMod));
+        candidate = translateSquare[square-1][3];
+        occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+        if (candidate != 0 && occupied != 0 && COLOR(occupied) != color && occupied != 2) {
+            output |= (1ULL << (candidate-1));
         }
-        if (piece == 2 || piece == 3) metrics.pieceActivity[square] = modifier * BIT_COUNT(pieceVision) / 2;
-        if (piece == 4 || piece == 5) metrics.pieceActivity[square] = modifier * BIT_COUNT(pieceVision);
-        if (piece == 8 || piece == 9) {
-            int equivalentY = 7 - GET_Y(square);
-            int equivalent = GET_X(square) + 8 * equivalentY;
-            metrics.pieceActivity[square] = modifier * knightBonus[(piece == 8) ? square : equivalent];
-            if (GET_Y(square) == ((piece == 9) ? 4 : 3) || GET_Y(square) == ((piece == 9) ? 5 : 2)) {
-                
-            } else {
-
+        candidate = translateSquare[square-1][2];
+        occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+        if (candidate != 0 && occupied == 0) {
+            output |= (1ULL << (candidate-1));
+            candidate = translateSquare[candidate-1][2];
+            occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+            if (candidate != 0 && occupied == 0 && square > 8 && square <= 16) {
+                output |= (1ULL << (candidate-1));
             }
         }
-        if (piece == 4) {
-            if (GET_Y(square) == 6) metrics.advancedRooks[square] = 15;
-            if (GET_Y(square) == 5 || GET_Y(square) == 7) metrics.advancedRooks[square] = 5;
+        if (position[5] != 0 && (pieceSquares & (1ULL << (position[5]-1))) == 0 &&
+                (position[5] == translateSquare[square-1][1] || position[5] == translateSquare[square-1][3])) {
+            output |= (1ULL << (position[5]-1));
         }
-        if (piece == 5) {
-            if (GET_Y(square) == 1) metrics.advancedRooks[square] = -15;
-            if (GET_Y(square) == 2 || GET_Y(square) == 0) metrics.advancedRooks[square] = -5;
+    } else if (piece == 12) {
+        //pawn
+        int candidate = translateSquare[square-1][7];
+        int occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+        if (candidate != 0 && occupied != 0 && COLOR(occupied) != color && occupied != 1) {
+            output |= (1ULL << (candidate-1));
         }
-        if (piece == 6 || piece == 7) {
-
+        candidate = translateSquare[square-1][5];
+        occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+        if (candidate != 0 && occupied != 0 && COLOR(occupied) != color && occupied != 1) {
+            output |= (1ULL << (candidate-1));
         }
-        if (piece == 11 || piece == 12) {
-
+        candidate = translateSquare[square-1][6];
+        occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+        if (candidate != 0 && occupied == 0) {
+            output |= (1ULL << (candidate-1));
+            candidate = translateSquare[candidate-1][6];
+            occupied = (candidate == 0) ? 0 : mailbox[candidate-1];
+            if (occupied == 0 && square > 48 && square <= 56) {
+                output |= (1ULL << (candidate-1));
+            }
         }
-    }
-}
-int getId(char piece) {
-    switch (piece) {
-        case 'K': return 0;
-        case 'k': return 1;
-        case 'Q': return 2;
-        case 'q': return 3;
-        case 'R': return 4;
-        case 'r': return 5;
-        case 'B': return 6;
-        case 'b': return 7;
-        case 'N': return 8;
-        case 'n': return 9;
-        case 'P': return 10;
-        case 'p': return 11;
-        default: return -1;
-    }
-}
-char getDisplay(int pieceid) {
-    switch (pieceid) {
-        case -1: return ' ';
-        case 0: return 'K';
-        case 1: return 'k';
-        case 2: return 'Q';
-        case 3: return 'q';
-        case 4: return 'R';
-        case 5: return 'r';
-        case 6: return 'B';
-        case 7: return 'b';
-        case 8: return 'N';
-        case 9: return 'n';
-        case 10: return 'P';
-        case 11: return 'p';
-        default: return '\0';
-    }
-}
-uint64_t legalMovesBasic(int square) {
-    uint64_t output = 0U;
-    int piece = mailbox[square];
-    if (piece == 10) {
-        int candidate = translate(square, 1, 1);
-        if (candidate != -1 && !isEmpty(candidate) && COLOR(mailbox[candidate]) != COLOR(piece)) output |= (u << candidate);
-        candidate = translate(square, -1, 1);
-        if (posData.epSquare == candidate && isEmpty(posData.epSquare)) output |= (u << posData.epSquare);
-        if (candidate != -1 && !isEmpty(candidate) && COLOR(mailbox[candidate]) != COLOR(piece)) output |= (u << candidate);
-        if (posData.epSquare == candidate && isEmpty(posData.epSquare)) output |= (u << posData.epSquare);
-        candidate = translate(square, 0, 1);
-        if (candidate != -1 && isEmpty(candidate)) {
-            output |= (u << candidate);
-            candidate = translate(square, 0, 2);
-            if (candidate != -1 && isEmpty(candidate) && GET_Y(square) == 1) output |= (u << candidate);
+        if (position[5] != 0 && (pieceSquares & (1ULL << (position[5]-1))) == 0 &&
+                (position[5] == translateSquare[square-1][7] || position[5] == translateSquare[square-1][5])) {
+            output |= (1ULL << (position[5]-1));
         }
-    } else if (piece == 11) {
-        int candidate = translate(square, 1, -1);
-        if (candidate != -1 && !isEmpty(candidate) && COLOR(mailbox[candidate]) != COLOR(piece)) output |= (u << candidate);
-        candidate = translate(square, -1, -1);
-        if (candidate != -1 && !isEmpty(candidate) && COLOR(mailbox[candidate]) != COLOR(piece)) output |= (u << candidate);
-        candidate = translate(square, 0, -1);
-        if (candidate != -1 && isEmpty(candidate)) {
-            output |= (u << candidate);
-            candidate = translate(square, 0, -2);
-            if (candidate != -1 && isEmpty(candidate) && GET_Y(square) == 6) output |= (u << candidate);
-        }
-        if (posData.epSquare == square && isEmpty(posData.epSquare)) output |= (u << posData.epSquare);
     } else {
-        uint64_t squares = getBitboard(square, occupiedSquares(2), piece);
+        uint64_t squares = getBitboard(square-1, pieceSquares, piece);
         while (squares != 0) {
             int p = mailbox[TRAILING_ZEROS(squares)];
-            if (p == -1 || COLOR(p) != COLOR(piece) && p != 0 && p != 1) {
-                output |= (squares & (-squares));
+            if (p == 0 || (COLOR(p) != color && p != 1 && p != 2)) {
+                output |= squares & (-squares);
             }
-            squares &= (squares - 1);
+            squares &= (squares-1);
+        }
+    }
+    if (!inCheck() && (piece == 1 || piece == 2)) {
+        if (square == 5) {
+            if (position[1] == 1 && ((pieceBoard[4] & (1ULL << 7)) != 0) && isEmpty(6) && isEmpty(7)) {
+                if ((opposingAttackMap & 32ULL) == 0 && (opposingAttackMap & 64ULL) == 0)
+                output |= (1ULL << 6);
+            }
+            if (position[2] == 1 && ((pieceBoard[4] & 1ULL) != 0) && isEmpty(4) && isEmpty(3) && isEmpty(2)) {   
+                if ((opposingAttackMap & 8ULL) == 0 && (opposingAttackMap & 4ULL) == 0)
+                output |= 4ULL;
+            }
+        }
+        if (square == 61) {
+            if (position[3] == 1 && ((pieceBoard[5] & (1ULL << 63)) != 0) && isEmpty(62) && isEmpty(63)) {
+                if ((opposingAttackMap & (1ULL << 61)) == 0 && (opposingAttackMap & (1ULL << 62)) == 0)
+                output |= (1ULL << 62);
+            }
+            if (position[4] == 1 && ((pieceBoard[5] & (1ULL << 56)) != 0) && isEmpty(60) && isEmpty(59) && isEmpty(58)) {
+                if ((opposingAttackMap & (1ULL << 59)) == 0 && (opposingAttackMap & (1ULL << 58)) == 0)
+                output |= (1ULL << 58);
+            }
         }
     }
     return output;
 }
-int inCheck(void) {
-    int king = TRAILING_ZEROS(pieceBoard[posData.toMove ? 0 : 1]);
-    uint64_t attackMap = 0U;
-    uint64_t occupied = occupiedSquares(posData.toMove ? 0 : 1);
-    while (occupied != 0) {
-        attackMap |= getBitboard(TRAILING_ZEROS(occupied), occupiedSquares(2), mailbox[TRAILING_ZEROS(occupied)]);
-        occupied &= (occupied - 1);
-    }
-    return (attackMap & (u << king)) != 0;
+bool isTacticalMove(int move) {
+    int start = extractStart(move);
+    int end = extractEnd(move);
+    int piece = mailbox[start-1];
+    return !isEmpty(end) || ((piece == 11 || piece == 12) && end == position[5])
+    || (piece == 11 && end >= 57) || (piece == 12 && end <= 8);
 }
-void makeMove(Move move) {
-    memcpy(undoStackPieces[undoDeep], pieceBoard, sizeof(pieceBoard));
-    memcpy(undoStackData[undoDeep++], &posData, sizeof(PositionData));
-    int piece = mailbox[move.start];
-    int captured = mailbox[move.end];
-    if (piece != 10 && piece != 11 && posData.epSquare != -1) {
-        currentZobrist ^= zobrist[posData.epSquare][12];
-        posData.epSquare = -1;
+void makeMove(int move) {
+    memmove(undoStack[undoDeep][0], pieceActivity, 64 * sizeof(int));
+    memmove(undoStack[undoDeep][1], material, 64 * sizeof(int));
+    memmove(undoStack[undoDeep][2], centralControl, 64 * sizeof(int));
+    memmove(undoStack[undoDeep][3], kingSafety, 64 * sizeof(int));
+    memmove(undoStack[undoDeep][4], space, 64 * sizeof(int));
+    memmove(undoStack[undoDeep][5], rooksSeventh, 64 * sizeof(int));
+    memmove(undoStack[undoDeep][6], outposts, 64 * sizeof(int));
+    undoDeep++;
+    int start = extractStart(move);
+    int end = extractEnd(move);
+    int piece = mailbox[start-1];
+    int captured = mailbox[end-1];
+    int epSquare = position[5];
+    bool tacticalMove = isTacticalMove(move);
+    bool pawnStructureChanged = piece == 11 || piece == 12 || captured == 11 || captured == 12;
+    int whiteKing = TRAILING_ZEROS(pieceBoard[0]);
+    int blackKing = TRAILING_ZEROS(pieceBoard[1]);
+    if (position[5] != 0 && piece != 11 && piece != 12) {
+        currentZobrist ^= zobrist[position[5]-1][12];
+        position[5] = 0;
     }
-    posData.halfmove++;
-    if (captured != -1) {
-        posData.halfmove = 0;
-        if (move.end == 0 && captured == 4) {
-            posData.wcl = 0;
-            currentZobrist ^= ZOBRIST_WCL;
+    position[6]++;
+    if (captured != 0) {
+        position[6] = 0;
+        if (end == 1 && captured == 5 && position[2] != 0) {
+            position[2] = 0;
+            currentZobrist ^= zobristWCL;
         }
-        if (move.end == 7 && captured == 4) {
-            posData.wcs = 0;
-            currentZobrist ^= ZOBRIST_WCS;
+        if (end == 8 && captured == 5 && position[1] != 0) {
+            position[1] = 0;
+            currentZobrist ^= zobristWCS;
         }
-        if (move.end == 56 && captured == 5) {
-            posData.bcl = 0;
-            currentZobrist ^= ZOBRIST_BCL;
+        if (end == 57 && captured == 6 && position[4] != 0) {
+            position[4] = 0;
+            currentZobrist ^= zobristBCL;
         }
-        if (move.end == 63 && captured == 5) {
-            posData.bcs = 0;
-            currentZobrist ^= ZOBRIST_BCS;
+        if (end == 64 && captured == 6 && position[3] != 0) {
+            position[3] = 0;
+            currentZobrist ^= zobristBCS;
         }
-        pieceBoard[captured] ^= (u << move.end);
-        currentZobrist ^= zobrist[move.end][12];
+        pieceBoard[captured-1] ^= (1ULL << (end - 1));
+        currentZobrist ^= zobrist[end-1][captured-1];
     }
-    pieceBoard[piece] |= (1L << move.end);
-    pieceBoard[piece] ^= (1L << move.start);
-    mailbox[move.end] = piece;
-    mailbox[move.start] = 0;
-    currentZobrist ^= zobrist[move.start][piece];
-    currentZobrist ^= zobrist[move.end][piece];
+    pieceBoard[piece-1] |= (1ULL << (end - 1));
+    pieceBoard[piece-1] ^= (1ULL << (start - 1));
+    mailbox[end-1] = piece;
+    mailbox[start-1] = 0;
+    currentZobrist ^= zobrist[start-1][piece-1];
+    currentZobrist ^= zobrist[end-1][piece-1];
     switch (piece) {
-        case 0:
-            if (posData.wcs) {
-                posData.wcs = 0;
-                currentZobrist ^= ZOBRIST_WCS;
-            }
-            if (posData.wcl) {
-                posData.wcl = 0;
-                currentZobrist ^= ZOBRIST_WCL;
-            }
-            if (move.end == 2) {
-                pieceBoard[4] |= 8U;
-                pieceBoard[4] ^= 1U;
-                mailbox[3] = 4;
-                mailbox[0] = -1;
-                currentZobrist ^= zobrist[0][4];
-                currentZobrist ^= zobrist[3][4];
-            }
-            if (move.end == 6) {
-                pieceBoard[4] |= 32U;
-                pieceBoard[4] ^= 128U;
-                mailbox[5] = 4;
-                mailbox[7] = -1;
-                currentZobrist ^= zobrist[7][4];
-                currentZobrist ^= zobrist[5][4];
-            }
-            break;
         case 1:
-            if (posData.bcs) {
-                posData.bcs = 0;
-                currentZobrist ^= ZOBRIST_BCS;
+            if (position[1] != 0) {
+                position[1] = 0;
+                currentZobrist ^= zobristWCS;
             }
-            if (posData.bcl) {
-                posData.bcl = 0;
-                currentZobrist ^= ZOBRIST_BCL;
+            if (position[2] != 0) {
+                position[2] = 0;
+                currentZobrist ^= zobristWCL;
             }
-            if (move.end == 58) {
-                pieceBoard[5] |= (u << 59);
-                pieceBoard[5] ^= (u << 56);
-                mailbox[59] = 5;
-                mailbox[56] = -1;
-                currentZobrist ^= zobrist[56][5];
-                currentZobrist ^= zobrist[59][5];
+            if (start == 5 && end == 3) {
+                //white castle uint64_t
+                pieceBoard[4] |= (1ULL << 3);
+                pieceBoard[4] ^= 1ULL;
+                mailbox[3] = 5;
+                mailbox[0] = 0;
+                currentZobrist ^= zobrist[3][4];
+                currentZobrist ^= zobrist[0][4];
+            }
+            if (start == 5 && end == 7) {
+                //white castle short
+                pieceBoard[4] |= (1ULL << 5);
+                pieceBoard[4] ^= (1ULL << 7);
+                mailbox[5] = 5;
+                mailbox[7] = 0;
+                currentZobrist ^= zobrist[5][4];
+                currentZobrist ^= zobrist[7][4];
             }
             break;
-        case 4:
-            if (move.start == 0 && posData.wcl) {
-                posData.wcl = 0;
-                currentZobrist ^= ZOBRIST_WCL;
+        case 2:
+            if (position[3] != 0) {
+                position[3] = 0;
+                currentZobrist ^= zobristBCS;
             }
-            if (move.start == 7 && posData.wcs) {
-                posData.wcs = 0;
-                currentZobrist ^= ZOBRIST_WCS;
+            if (position[4] != 0) {
+                position[4] = 0;
+                currentZobrist ^= zobristBCL;
+            }
+            if (start == 61 && end == 59) {
+                //black castle uint64_t
+                pieceBoard[5] |= (1ULL << 59);
+                pieceBoard[5] ^= (1ULL << 56);
+                mailbox[59] = 6;
+                mailbox[56] = 0;
+                currentZobrist ^= zobrist[59][5];
+                currentZobrist ^= zobrist[56][5];
+            }
+            if (start == 61 && end == 63) {
+                //black castle short
+                pieceBoard[5] |= (1ULL << 61);
+                pieceBoard[5] ^= (1ULL << 63);
+                mailbox[61] = 6;
+                mailbox[63] = 0;
+                currentZobrist ^= zobrist[61][5];
+                currentZobrist ^= zobrist[63][5];
             }
             break;
         case 5:
-            if (move.start == 56 && posData.bcl) {
-                posData.bcl = 0;
-                currentZobrist ^= ZOBRIST_BCL;
-            }
-            if (move.start == 63 && posData.bcs) {
-                posData.bcs = 0;
-                currentZobrist ^= ZOBRIST_BCS;
+            if (start == 1 && position[2] != 0) {
+                //a1
+                position[2] = 0;
+                currentZobrist ^= zobristWCL;
+            } else if (start == 8 && position[1] != 0) {
+                //h1
+                position[1] = 0;
+                currentZobrist ^= zobristWCS;
             }
             break;
-        case 10:
-            if (move.end == posData.epSquare) {
-                int squareid = translate(move.end, 0, -1);
-                pieceBoard[11] ^= (u << squareid);
-                mailbox[squareid] = -1;
+        case 6:
+            if (start == 57 && position[4] != 0) {
+                //a8
+                position[4] = 0;
+                currentZobrist ^= zobristBCL;
+            } else if (start == 64 && position[3] != 0) {
+                //h8
+                position[3] = 0;
+                currentZobrist ^= zobristBCS;
+            }
+            break;
+        case 11:
+            //white pawn
+            //worry about en passant and promotion, assume all promotions go to queens
+            if (end == position[5]) {
+                //en passant!
+                int squareid = translateSquare[end-1][6] - 1;
+                pieceBoard[11] ^= (1ULL << squareid);
+                mailbox[squareid] = 0;
                 currentZobrist ^= zobrist[squareid][11];
             }
-            if (posData.epSquare != -1) {
-                currentZobrist ^= zobrist[posData.epSquare][12];
-                posData.epSquare = -1;
+            if (position[5] != 0) {
+                currentZobrist ^= zobrist[position[5]-1][12];
+                position[5] = 0;
             }
-            if (GET_Y(move.end) - GET_Y(move.start) == 2) {
-                if (mailbox[translate(move.end, 1, 0)] == 11 || mailbox[translate(move.end, -1, 0)] == 11) {
-                    posData.epSquare = translate(move.start, 0, 1);
-                    currentZobrist ^= zobrist[posData.epSquare][12];
+            if (start > 8 && start <= 16 && end > 24 && end <= 32) {
+                //pawn move 2 squares, check for en passant
+                if (piecePresent(12, translateSquare[end-1][0]) || piecePresent(12, translateSquare[end-1][4])) {
+                    position[5] = translateSquare[start-1][2];
+                    currentZobrist ^= zobrist[position[5]-1][12];
                 }
             }
-            if (GET_Y(move.end) == 7) {
-                pieceBoard[10] ^= (u << move.end);
-                pieceBoard[2] |= (u << move.end);
-                mailbox[move.end] = 2;
-                currentZobrist ^= zobrist[move.end][10];
-                currentZobrist ^= zobrist[move.end][2];
+            if (start > 48 && start <= 56) {
+                //promotion
+                pieceBoard[10] ^= (1ULL << end-1);
+                pieceBoard[2] |= (1ULL << end-1);
+                mailbox[end-1] = 3;
+                currentZobrist ^= zobrist[end-1][10];
+                currentZobrist ^= zobrist[end-1][2];
             }
-            posData.halfmove = 0;
-        case 11:
-            if (move.end == posData.epSquare) {
-                int squareid = translate(move.end, 0, 1);
-                pieceBoard[10] ^= (u << squareid);
-                mailbox[squareid] = -1;
+            position[6] = 0;
+            break;
+        case 12:
+            //black pawn
+            if (end == position[5]) {
+                //en passant!
+                int squareid = translateSquare[end-1][2] - 1;
+                pieceBoard[10] ^= (1ULL << squareid);
+                mailbox[squareid] = 0;
                 currentZobrist ^= zobrist[squareid][10];
             }
-            if (posData.epSquare != -1) {
-                currentZobrist ^= zobrist[posData.epSquare][12];
-                posData.epSquare = -1;
+            if (position[5] != 0) {
+                currentZobrist ^= zobrist[position[5]-1][12];
+                position[5] = 0;
             }
-            if (GET_Y(move.end) - GET_Y(move.start) == -2) {
-                if (mailbox[translate(move.end, 1, 0)] == 10 || mailbox[translate(move.end, -1, 0)] == 10) {
-                    posData.epSquare = translate(move.start, 0, -1);
-                    currentZobrist ^= zobrist[posData.epSquare][12];
+            if (start > 48 && start <= 56 && end > 32 && end <= 40) {
+                //pawn move 2 squares, check for en passant
+                if (piecePresent(11, translateSquare[end-1][0]) || piecePresent(11, translateSquare[end-1][4])) {
+                    position[5] = translateSquare[start-1][6];
+                    currentZobrist ^= zobrist[position[5]-1][12];
                 }
             }
-            if (GET_Y(move.end) == 0) {
-                pieceBoard[11] ^= (u << move.end);
-                pieceBoard[3] |= (u << move.end);
-                mailbox[move.end] = 3;
-                currentZobrist ^= zobrist[move.end][11];
-                currentZobrist ^= zobrist[move.end][3];
+            if (start > 8 && start <= 16) {
+                //promotion
+                pieceBoard[11] ^= (1ULL << end-1);
+                pieceBoard[3] |= (1ULL << end-1);
+                mailbox[end-1] = 4;
+                currentZobrist ^= zobrist[end-1][11];
+                currentZobrist ^= zobrist[end-1][3];
             }
-            posData.halfmove = 0;
+            position[6] = 0;
+            break;
+        default:
+            break;
     }
-    posData.toMove = 1 - posData.toMove;
+    position[0] = 1 - position[0];
+    currentZobrist ^= whiteToMove;
+    currentZobrist ^= blackToMove;
+    whitePieceSquares = occupiedSquares(true);
+    blackPieceSquares = occupiedSquares(false);
+    friendlyPieceSquares = occupiedSquares(position[0] == 1);
+    enemyPieceSquares = occupiedSquares(position[0] == 0);
+    pieceSquares = whitePieceSquares | blackPieceSquares;
+    uint64_t worthUpdatingHorizontal = 0ULL;
+    uint64_t worthUpdatingDiagonal = 0ULL;
+    if (pawnStructureChanged) {
+        uint64_t criticalSquares = 0ULL;
+        int startX = getX[start-1];
+        int endX = getX[end-1];
+        if (piece == 11) {
+            if (startX != 1) criticalSquares |= 1ULL << (start + 6);
+            if (startX != 8) criticalSquares |= 1ULL << (start + 8);
+        }
+        if (piece == 11 || captured == 11) {
+            if (endX != 1) criticalSquares |= 1ULL << (end + 6);
+            if (endX != 8) criticalSquares |= 1ULL << (end + 8);
+        }
+        if (piece == 12) {
+            if (startX != 1) criticalSquares |= 1ULL << (start - 10);
+            if (startX != 8) criticalSquares |= 1ULL << (start - 8);
+        }
+        if (piece == 12 || captured == 12) {
+            if (endX != 1) criticalSquares |= 1ULL << (end - 10);
+            if (endX != 8) criticalSquares |= 1ULL << (end - 8);
+        }
+        if (end == epSquare) {
+            if (piece == 11) {
+                //knight's distance from the end square, so -15 and -17 for white, +15 and +17 for black
+                if (endX != 1) criticalSquares |= 1ULL << (end - 18);
+                if (endX != 8) criticalSquares |= 1ULL << (end - 16);
+                worthUpdatingHorizontal |= getBitboard(end - 9, pieceSquares, 5);
+                worthUpdatingDiagonal |= getBitboard(end - 9, pieceSquares, 7);
+            }
+            if (piece == 12) {
+                if (endX != 1) criticalSquares |= 1ULL << (end + 14);
+                if (endX != 8) criticalSquares |= 1ULL << (end + 16);
+                worthUpdatingHorizontal |= getBitboard(end + 7, pieceSquares, 5);
+                worthUpdatingDiagonal |= getBitboard(end + 7, pieceSquares, 7);
+            }
+        }
+        updateEvaluation(criticalSquares & (pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]));
+        while (criticalSquares != 0) {
+            int criticalSquare = TRAILING_ZEROS(criticalSquares);
+            worthUpdatingHorizontal |= getBitboard(criticalSquare, pieceSquares, 5);
+            worthUpdatingDiagonal |= getBitboard(criticalSquare, pieceSquares, 7);
+            criticalSquares &= (criticalSquares - 1);
+        }
+    }
+    update(start);
+    update(end);
+    if (start == 5 && end == 3) {
+        update(1);
+        update(4);
+        worthUpdatingHorizontal |= getBitboard(0, pieceSquares, 5);
+        worthUpdatingHorizontal |= getBitboard(3, pieceSquares, 5);
+        worthUpdatingDiagonal |= getBitboard(0, pieceSquares, 7);
+        worthUpdatingDiagonal |= getBitboard(3, pieceSquares, 7);
+    }
+    if (start == 5 && end == 7) {
+        update(6);
+        update(8);
+        worthUpdatingHorizontal |= getBitboard(5, pieceSquares, 5);
+        worthUpdatingHorizontal |= getBitboard(7, pieceSquares, 5);
+        worthUpdatingDiagonal |= getBitboard(5, pieceSquares, 7);
+        worthUpdatingDiagonal |= getBitboard(7, pieceSquares, 7);
+    }
+    if (start == 61 && end == 59) {
+        //black castle uint64_t
+        update(57);
+        update(60);
+        worthUpdatingHorizontal |= getBitboard(56, pieceSquares, 5);
+        worthUpdatingHorizontal |= getBitboard(59, pieceSquares, 5);
+        worthUpdatingDiagonal |= getBitboard(56, pieceSquares, 7);
+        worthUpdatingDiagonal |= getBitboard(59, pieceSquares, 7);
+    }
+    if (start == 61 && end == 63) {
+        //black castle short
+        update(62);
+        update(64);
+        worthUpdatingHorizontal |= getBitboard(61, pieceSquares, 5);
+        worthUpdatingHorizontal |= getBitboard(63, pieceSquares, 5);
+        worthUpdatingDiagonal |= getBitboard(61, pieceSquares, 7);
+        worthUpdatingDiagonal |= getBitboard(63, pieceSquares, 7);
+    }
+    worthUpdatingHorizontal |= getBitboard(start - 1, pieceSquares, 5);
+    worthUpdatingHorizontal |= getBitboard(end - 1, pieceSquares, 5);
+    worthUpdatingDiagonal |= getBitboard(start - 1, pieceSquares, 7);
+    worthUpdatingDiagonal |= getBitboard(end - 1, pieceSquares, 7);
+    updateEvaluation(worthUpdatingHorizontal & (pieceBoard[2] | pieceBoard[3] | pieceBoard[4] | pieceBoard[5]));
+    updateEvaluation(worthUpdatingDiagonal & (pieceBoard[2] | pieceBoard[3] | pieceBoard[6] | pieceBoard[7]));
+    if (tacticalMove) {
+        updateEvaluation(pieceBoard[10] | pieceBoard[11]);
+        updateEndgamePercent();
+    }
 }
-void restore(void) {
+void undoMove(int move, int movedPiece, int captured, bool wcsBefore, bool wclBefore,
+bool bcsBefore, bool bclBefore, int enPassantSquareBefore, int halfmoveBefore, uint64_t zobristBefore) {
     undoDeep--;
-    memcpy(pieceBoard, undoStackPieces[undoDeep], sizeof(undoStackPieces[undoDeep]));
-    memcpy(&posData, undoStackData[undoDeep], sizeof(undoStackData[undoDeep]));
-    currentZobrist = EMPTY_SEED;
-    memset(mailbox, -1, sizeof(mailbox));
+    memmove(pieceActivity, undoStack[undoDeep][0], 64 * sizeof(int));
+    memmove(material, undoStack[undoDeep][1], 64 * sizeof(int));
+    memmove(centralControl, undoStack[undoDeep][2], 64 * sizeof(int));
+    memmove(kingSafety, undoStack[undoDeep][3], 64 * sizeof(int));
+    memmove(space, undoStack[undoDeep][4], 64 * sizeof(int));
+    memmove(rooksSeventh, undoStack[undoDeep][5], 64 * sizeof(int));
+    memmove(outposts, undoStack[undoDeep][6], 64 * sizeof(int));
+    int start = extractStart(move);
+    int end = extractEnd(move);
+    int pieceAfter = mailbox[end-1];
+    bool enPassantCapture = end == enPassantSquareBefore && (movedPiece == 11 || movedPiece == 12);
+    bool tacticalMove = captured != 0 || enPassantCapture;
+    uint64_t changedSquares = (1ULL << (start - 1)) | (1ULL << (end - 1));
+    if (enPassantCapture) changedSquares |= 1ULL << ((movedPiece == 11) ? end - 9 : end + 7);
+    if (movedPiece == 1 && start == 5) {
+        if (end == 3) changedSquares |= 1ULL | (1ULL << 3);
+        if (end == 7) changedSquares |= (1ULL << 7) | (1ULL << 5);
+    }
+    if (movedPiece == 2 && start == 61) {
+        if (end == 59) changedSquares |= (1ULL << 56) | (1ULL << 59);
+        if (end == 63) changedSquares |= (1ULL << 63) | (1ULL << 61);
+    }
+    bool pawnStructureChanged = movedPiece == 11 || movedPiece == 12 || captured == 11 || captured == 12;
+    int whiteKing = TRAILING_ZEROS(pieceBoard[0]);
+    int blackKing = TRAILING_ZEROS(pieceBoard[1]);
+    position[0] = 1 - position[0];
+    position[5] = enPassantSquareBefore;
+    position[6] = halfmoveBefore;
+    if (enPassantCapture) {
+        if (movedPiece == 11) {
+            pieceBoard[11] |= (1ULL << (end - 9));
+            mailbox[end-9] = 12;
+        } else {
+            pieceBoard[10] |= (1ULL << (end + 7));
+            mailbox[end+7] = 11;
+        }
+    }
+    pieceBoard[pieceAfter-1] ^= (1ULL << (end - 1));
+    pieceBoard[movedPiece-1] |= (1ULL << (start - 1));
+    mailbox[end-1] = 0;
+    mailbox[start-1] = movedPiece;
+    if (position[1] == 0 && wcsBefore) {
+        position[1] = 1;
+    }
+    if (position[2] == 0 && wclBefore) {
+        position[2] = 1;
+    }
+    if (position[3] == 0 && bcsBefore) {
+        position[3] = 1;
+    }
+    if (position[4] == 0 && bclBefore) {
+        position[4] = 1;
+    }
+    if (captured != 0) {
+        pieceBoard[captured-1] |= (1ULL << (end - 1));
+        mailbox[end-1] = captured;
+    }
+    if (movedPiece == 1 && start == 5) {
+        if (end == 7) {
+            pieceBoard[4] |= 128ULL;
+            pieceBoard[4] ^= 32ULL;
+            mailbox[5] = 0;
+            mailbox[7] = 5;
+        }
+        if (end == 3) {
+            pieceBoard[4] |= 1ULL;
+            pieceBoard[4] ^= 8ULL;
+            mailbox[3] = 0;
+            mailbox[0] = 5;
+        }
+    }
+    if (movedPiece == 2 && start == 61) {
+        if (end == 63) {
+            pieceBoard[5] |= (1ULL << 63);
+            pieceBoard[5] ^= (1ULL << 61);
+            mailbox[61] = 0;
+            mailbox[63] = 6;
+        }
+        if (end == 59) {
+            pieceBoard[5] |= (1ULL << 56);
+            pieceBoard[5] ^= (1ULL << 59);
+            mailbox[59] = 0;
+            mailbox[56] = 6;
+        }
+    }
+    whitePieceSquares = occupiedSquares(true);
+    blackPieceSquares = occupiedSquares(false);
+    friendlyPieceSquares = occupiedSquares(position[0] == 1);
+    enemyPieceSquares = occupiedSquares(position[0] == 0);
+    pieceSquares = whitePieceSquares | blackPieceSquares;
+    currentZobrist = zobristBefore;
+    if (tacticalMove) updateEndgamePercent();
+}
+uint64_t legalMoves(int square, uint64_t checkingPieces) {
+    int piece = mailbox[square-1];
+    int checkStatus = POPCOUNT(checkingPieces);
+    if (checkStatus > 1) {
+        if (piece != 1 && piece != 2) return 0ULL;
+        opposingAttackMap = getCompositeBitboard(enemyPieceSquares, pieceSquares);
+        return getBitboard(square-1, pieceSquares, piece) & (~opposingAttackMap);
+    }
+    uint64_t basic;
+    if (piece == 1 || piece == 2) {
+        pieceSquares ^= (1ULL << (square - 1));
+        opposingAttackMap = getCompositeBitboard(enemyPieceSquares, pieceSquares);
+        pieceSquares |= (1ULL << (square - 1));
+        basic = legalMovesBasic(square);
+        return basic & (~opposingAttackMap);
+    }
+    int origin = TRAILING_ZEROS(checkingPieces);
+    int checkingPiece = (checkStatus == 0) ? 0 : mailbox[origin];
+    basic = legalMovesBasic(square);
+    uint64_t out = basic & absolutePinRestrictions[square-1];
+    if (checkStatus == 1) out &= buildCheckRay(origin + 1, mailbox[origin]);
+    if (position[5] != 0 && (basic & (1ULL << (position[5]-1))) != 0) {
+        //dealing with the "en passant bug"
+        //for example rnb1kbnr/ppp1pppp/8/2KpPq2/8/8/PPPP1PPP/RNBQ1BNR w kq - 0 1
+        if (piece == 11) {
+            pieceBoard[10] ^= 1ULL << (square-1);
+            pieceBoard[10] |= 1ULL << (position[5]-1);
+            pieceBoard[11] ^= 1ULL << (position[5]-9);
+            mailbox[square-1] = 0;
+            mailbox[position[5]-1] = 11;
+            mailbox[position[5]-9] = 0;
+            if (inCheck()) out &= (~(1ULL << (position[5]-1)));
+            else out |= 1ULL << (position[5]-1);
+            pieceBoard[10] |= 1ULL << (square-1);
+            pieceBoard[10] ^= 1ULL << (position[5]-1);
+            pieceBoard[11] |= 1ULL << (position[5]-9);
+            mailbox[square-1] = 11;
+            mailbox[position[5]-1] = 0;
+            mailbox[position[5]-9] = 12;
+        }
+        if (piece == 12) {
+            pieceBoard[11] ^= 1ULL << (square-1);
+            pieceBoard[11] |= 1ULL << (position[5]-1);
+            pieceBoard[10] ^= 1ULL << (position[5]+7);
+            mailbox[square-1] = 0;
+            mailbox[position[5]-1] = 12;
+            mailbox[position[5]+7] = 0;
+            if (inCheck()) out &= (~(1ULL << (position[5]-1)));
+            else out |= 1ULL << (position[5]-1);
+            pieceBoard[11] |= 1ULL << (square-1);
+            pieceBoard[11] ^= 1ULL << (position[5]-1);
+            pieceBoard[10] |= 1ULL << (position[5]+7);
+            mailbox[square-1] = 12;
+            mailbox[position[5]-1] = 0;
+            mailbox[position[5]+7] = 11;
+        }
+    }
+    return out;
+}
+int calculateScore(int move) {
+    int start = extractStart(move);
+    int end = extractEnd(move);
+    int piece = mailbox[start-1];
+    bool pieceColor = COLOR(piece);
+    int modifier = (pieceColor) ? 1 : -1;
+    int pieceModifier = 10; //helps prioritize certain pieces over others
+    switch (piece) {
+        case 1: case 2: pieceModifier = 7; break;
+        case 3: case 4: pieceModifier = 8; break;
+        case 7: case 8: case 9: case 10: pieceModifier = 12; break;
+        case 11: case 12: pieceModifier = 9; break;
+    }
+    int captured = mailbox[end-1];
+    bool capture = captured != 0 || ((piece == 11 || piece == 12) && end == position[5]);
+    bool promotion = (piece == 11 && end >= 57) || (piece == 12 && end <= 8);
+    //capture/promotion
+    if (capture || promotion) {
+        int difference = 0;
+        if (capture) {
+            //most valuable victim, least valuable attacker
+            int victimWorth = (captured == 0) ? 10 : ABS(materialWorth[captured]);
+            difference += (piece == 1 || piece == 2) ? 0 : 100 + victimWorth - ABS(materialWorth[piece]);
+        }
+        if (promotion) {
+            difference += 180;
+        }
+        //max of difference is 360, for "pawn takes queen promotes to queen"
+        return INT_MAX - 361 + difference;
+    }
+    int neededIndex = ((start - 1) << 6) | (end - 1);
+    //killer moves heuristic
+    if (killerMoves[neededIndex]) return INT_MAX - 362;
+    //history heuristic
+    int timesAppeared = history[neededIndex];
+    if (timesAppeared != 0) return (INT_MAX - 373) + timesAppeared;
+    //quiet moves not principal or in killer moves or in history,
+    //counting up from 0 as opposed to counting down from 2147483647
+    int cumulative = 0;
+    //reward center-seeking moves
+    float startProximity = distanceToCenter[start-1];
+    float endProximity = distanceToCenter[end-1];
+    int centerGain = round(startProximity - endProximity);
+    if (piece != 1 && piece != 2) cumulative += centerGain;
+    //reward forward moves
+    cumulative += (pieceColor) ? getY[end-1] - getY[start-1] : getY[start-1] - getY[end-1];
+    if (piece == 11 || piece == 12) {
+        //reward pawn moves close to promotion
+        bool farAdvanced = (pieceColor) ? getY[end-1] >= 6 : getY[end-1] <= 3;
+        if (farAdvanced) cumulative += 20;
+    }
+    if (piece == 5 || piece == 6) {
+        if (getY[end-1] == ((pieceColor) ? 7 : 2)) cumulative += 25;
+        if (getY[end-1] == ((pieceColor) ? 8 : 1) || getY[end-1] == ((pieceColor) ? 6 : 3)) cumulative += 10;
+    }
+    return cumulative * pieceModifier;
+}
+int generateTacticalMoves() {
+    uint64_t squares = friendlyPieceSquares;
+    uint64_t friendlyPieces = squares & (~(pieceBoard[0] | pieceBoard[1]));
+    uint64_t enemyPieces = enemyPieceSquares;
+    uint64_t check = checkPieces();
+    for (int i = 0; i < 64; i++) absolutePinRestrictions[i] = -1ULL;
+    if (check == 0) {
+        int checkingPiece = (check == 0) ? 0 : mailbox[TRAILING_ZEROS(check)];
+        uint64_t enemyPiecesCopy = enemyPieces;
+        while (enemyPiecesCopy != 0) {
+            int pieceSquare = TRAILING_ZEROS(enemyPiecesCopy);
+            int pieceid = mailbox[pieceSquare];
+            uint64_t fullVisionPotential = getBitboard(pieceSquare, enemyPieces, pieceid);
+            if (mailbox[pieceSquare] >= 3 && mailbox[pieceSquare] <= 8) {
+                uint64_t intercepting = fullVisionPotential & friendlyPieces;
+                if (POPCOUNT(intercepting) == 1)
+                absolutePinRestrictions[TRAILING_ZEROS(intercepting)] = (fullVisionPotential
+                | (1ULL << pieceSquare)) & (~(pieceBoard[0] | pieceBoard[1]));
+            }
+            enemyPiecesCopy &= (enemyPiecesCopy - 1);
+        }
+    }
+    int quantity = 0;
+    while (squares != 0) {
+        int square = TRAILING_ZEROS(squares);
+        uint64_t allMoves = legalMoves(square+1, check);
+        while (allMoves != 0) {
+            int candidate = compress(square+1, TRAILING_ZEROS(allMoves)+1);
+            if (isTacticalMove(candidate)) tacticalMoves[quantity++] = candidate;
+            allMoves &= (allMoves - 1);
+        }
+        squares &= (squares - 1);
+    }
+    return quantity;
+}
+int generateMoves() {
+    uint64_t squares = friendlyPieceSquares;
+    uint64_t friendlyPieces = squares & (~(pieceBoard[0] | pieceBoard[1]));
+    uint64_t enemyPieces = enemyPieceSquares;
+    uint64_t check = checkPieces();
+    for (int i = 0; i < 64; i++) absolutePinRestrictions[i] = -1ULL;
+    if (check == 0) {
+        int checkingPiece = (check == 0) ? 0 : mailbox[TRAILING_ZEROS(check)];
+        uint64_t enemyPiecesCopy = enemyPieces;
+        while (enemyPiecesCopy != 0) {
+            int pieceSquare = TRAILING_ZEROS(enemyPiecesCopy);
+            int pieceid = mailbox[pieceSquare];
+            uint64_t fullVisionPotential = getBitboard(pieceSquare, enemyPieces, pieceid);
+            if (mailbox[pieceSquare] >= 3 && mailbox[pieceSquare] <= 8) {
+                uint64_t intercepting = fullVisionPotential & friendlyPieces;
+                if (POPCOUNT(intercepting) == 1)
+                absolutePinRestrictions[TRAILING_ZEROS(intercepting)] = (fullVisionPotential
+                | (1ULL << pieceSquare)) & (~(pieceBoard[0] | pieceBoard[1]));
+            }
+            enemyPiecesCopy &= (enemyPiecesCopy - 1);
+        }
+    }
+    int quantity = 0;
+    while (squares != 0) {
+        int square = TRAILING_ZEROS(squares);
+        uint64_t allMoves = legalMoves(square+1, check);
+        while (allMoves != 0) {
+            legalMoveList[quantity++] = compress(square+1, TRAILING_ZEROS(allMoves)+1);
+            allMoves &= (allMoves - 1);
+        }
+        squares &= (squares - 1);
+    }
+    return quantity;
+}
+void sortMoves(int quantity) {
+    float tacticalModifier = MIN(activePieces(), 4) / 4.0f;
+    int t = getTranspositionIndex();
+    int hashedMove = (t == -1) ? 0 : extractTranspositionData(dataStorage[t], 1);
+    for (int j = 0; j < quantity; j++) {
+        if (t >= 0 && hashedMove == legalMoveList[j]) {
+            movesWithScores[j] = 0x8000000000000000ULL | (hashedMove & 0xffffffffL);
+            continue;
+        }
+        int score = calculateScore(legalMoveList[j]);
+        movesWithScores[j] = (((uint64_t) (~score)) << 32) | (legalMoveList[j] & 0xffffffffL);
+    }
+    //Insertion sort is only faster for small lists
+    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(uint64_t), compareLongs);
+    else {
+        for (int i = 1; i < quantity; i++) {
+            uint64_t value = movesWithScores[i];
+            int j = i;
+            while (j > 0 && movesWithScores[j-1] > value) {
+                movesWithScores[j] = movesWithScores[j-1];
+                j--;
+            }
+            movesWithScores[j] = value;
+        }
+    }
+    for (int j = 0; j < quantity; j++) legalMoveList[j] = (int) movesWithScores[j];
+}
+void sortTacticalMoves(int quantity) {
+    for (int i = 0; i < quantity; i++) {
+        int move = tacticalMoves[i];
+        int start = extractStart(move);
+        int end = extractEnd(move);
+        int piece = mailbox[start-1];
+        int captured = mailbox[end-1];
+        int materialGain = (captured == 0) ? 0 : ABS(materialWorth[captured]);
+        materialGain -= (piece == 1 || piece == 2) ? 180 : ABS(materialWorth[piece]);
+        if ((piece == 11 && end >= 57) || (piece == 12 && end <= 8)) materialGain += 80;
+        materialGain += 180;
+        tacticalMovesWithScores[i] = (((uint64_t) (~materialGain)) << 32) | (move & 0xffffffffL);
+    }
+    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(uint64_t), compareLongs);
+    else {
+        for (int i = 1; i < quantity; i++) {
+            uint64_t value = tacticalMovesWithScores[i];
+            int j = i;
+            while (j > 0 && tacticalMovesWithScores[j-1] > value) {
+                tacticalMovesWithScores[j] = tacticalMovesWithScores[j-1];
+                j--;
+            }
+            tacticalMovesWithScores[j] = value;
+        }
+    }
+    for (int i = 0; i < quantity; i++) tacticalMoves[i] = (int) tacticalMovesWithScores[i];
+}
+bool sufficientMaterial() {
+    int whiteKnights = POPCOUNT(pieceBoard[8]), blackKnights = POPCOUNT(pieceBoard[9]),
+    whitePieces = POPCOUNT(whitePieceSquares ^ pieceBoard[0]), blackPieces = POPCOUNT(blackPieceSquares ^ pieceBoard[1]);
+    if ((pieceBoard[2] | pieceBoard[3] | pieceBoard[4] | pieceBoard[5] | pieceBoard[10] | pieceBoard[11]) != 0) return true;
+    if (whitePieces == 2 && whiteKnights < 2) return true;
+    if (blackPieces == 2 && blackKnights < 2) return true;
+    return false;
+}
+bool pawnEndgame() {
+    //if true, zugzwang may happen at some point -> cancel the null move prune
+    return (pieceBoard[2] | pieceBoard[3] | pieceBoard[4] | pieceBoard[5]
+    | pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]) == 0;
+}
+int simpleCheckmate() {
+    /*
+    0 = no, 1 = ladder - white, 2 = white with queen, 3 = white with rook,
+    -1 = ladder - black, -2 = black with queen, -3 = black with rook
+    */
+    int whiteQueens = POPCOUNT(pieceBoard[2]), whiteRooks = POPCOUNT(pieceBoard[4]),
+    blackQueens = POPCOUNT(pieceBoard[3]), blackRooks = POPCOUNT(pieceBoard[5]);
+    int whiteHeavyPieces = whiteQueens + whiteRooks, blackHeavyPieces = blackQueens + blackRooks;
+    if ((pieceBoard[6] | pieceBoard[7] | pieceBoard[8]
+    | pieceBoard[9] | pieceBoard[10] | pieceBoard[11]) != 0) return 0;
+    if (whiteHeavyPieces > 0 && blackHeavyPieces > 0) return 0;
+    if (whiteHeavyPieces > 1) return 1;
+    if (blackHeavyPieces > 1) return -1;
+    if (whiteQueens == 1) return 2;
+    if (whiteRooks == 1) return 3;
+    if (blackQueens == 1) return -2;
+    if (blackRooks == 1) return -3;
+    return 0;
+}
+int evalQ(int alpha, int beta, int depth) {
+    int checkmateMode = simpleCheckmate();
+    if (checkmateMode != 0) {
+        return (checkmateMode > 0)
+            ? (4000 - sizeOfKingBox(checkmateMode))
+            : (-4000 + sizeOfKingBox(checkmateMode));
+    } //the smaller the box, the better
+    nodes++;
+    bool maximizing = position[0] == 1;
+    bool checked = inCheck();
+    int best = currentCount();
+    if (!checked) {
+        if (maximizing) {
+            if (best >= beta) return best;
+            alpha = MAX(alpha, best);
+        } else {
+            if (best <= alpha) return best;
+            beta = MIN(beta, best);
+        }
+    }
+    if (depth >= 5) return best;
+    //if checked, consider all legal moves, if not, only consider tactical moves
+    int quantity;
+    if (checked) {
+        quantity = generateMoves();
+        sortMoves(quantity);
+        memmove(movesStorageQ[depth], legalMoveList, quantity * sizeof(int));
+        for (int i = 0; i < quantity; i++) {
+            if (movesStorageQ[depth][i] == 0) break;
+            int move = movesStorageQ[depth][i];
+            int movedPiece = mailbox[extractStart(move) - 1];
+            int captured = mailbox[extractEnd(move) - 1];
+            bool wcsBefore = position[1] == 1;
+            bool wclBefore = position[2] == 1;
+            bool bcsBefore = position[3] == 1;
+            bool bclBefore = position[4] == 1;
+            int enPassantSquareBefore = position[5];
+            int halfmoveBefore = position[6];
+            uint64_t zobristBefore = currentZobrist;
+            makeMove(move);
+            int potential;
+            potential = evalQ(alpha, beta, depth + 1);
+            undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+            bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+            if (maximizing) {
+                best = MAX(best, potential);
+                alpha = MAX(alpha, best);
+            } else {
+                best = MIN(best, potential);
+                beta = MIN(beta, best);
+            }
+            if (alpha >= beta) break;
+        }
+    } else {
+        quantity = generateTacticalMoves();
+        sortTacticalMoves(quantity);
+        memmove(movesStorageQ[depth], tacticalMoves, quantity * sizeof(int));
+        for (int i = 0; i < quantity; i++) {
+            if (movesStorageQ[depth][i] == 0) break;
+            int move = movesStorageQ[depth][i];
+            int movedPiece = mailbox[extractStart(move) - 1];
+            int captured = mailbox[extractEnd(move) - 1];
+            if (maximizing
+            ? (best + ABS(materialWorth[captured]) + 10 < alpha)
+            : (best - ABS(materialWorth[captured]) - 10 > beta)) continue;
+            bool wcsBefore = position[1] == 1;
+            bool wclBefore = position[2] == 1;
+            bool bcsBefore = position[3] == 1;
+            bool bclBefore = position[4] == 1;
+            int enPassantSquareBefore = position[5];
+            int halfmoveBefore = position[6];
+            uint64_t zobristBefore = currentZobrist;
+            makeMove(move);
+            int potential;
+            potential = evalQ(alpha, beta, depth + 1);
+            undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+            bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+            if (maximizing) {
+                best = MAX(best, potential);
+                alpha = MAX(alpha, best);
+            } else {
+                best = MIN(best, potential);
+                beta = MIN(beta, best);
+            }
+            if (alpha >= beta) break;
+        }
+    }
+    return best;
+}
+uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
+    if (depth == maxDepth) {
+        for (int i = 0; i < 4096; i++) killerMoves[i] = false;
+    }
+    if (previousResult != BASE_LEFT_BIT && depth == maxDepth) {
+        //aspiration window
+        int evalOnly = (int)(previousResult >> 32);
+        int lower = (evalOnly > -8192) ? evalOnly - 50 : -8192;
+        //in case previousResult[0] is less than 50 away from -8192
+        int higher = (evalOnly < 8191) ? evalOnly + 50 : 8191;
+        //in case previousResult[0] is less than 50 away from 8191
+        uint64_t shallowSearch = evalDepth(depth, lower, higher, BASE_LEFT_BIT);
+        if ((shallowSearch >> 32) < higher && (shallowSearch >> 32) > lower) return shallowSearch;
+    }
+    int alphaOriginal = alpha;
+    int betaOriginal = beta;
+    int bound = 0;
+    int t = getTranspositionIndex();
+    if (t != -1) {
+        if (extractTranspositionData(dataStorage[t], 2) >= depth) {
+            int eval = extractTranspositionData(dataStorage[t], 0);
+            int move = extractTranspositionData(dataStorage[t], 1);
+            int boundFound = extractTranspositionData(dataStorage[t], 3);
+            if (boundFound == 0) return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+            if (boundFound == -1) {
+                if (eval >= beta) return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+                alpha = MAX(alpha, eval);
+            }
+            if (boundFound == 1) {
+                if (eval <= alpha) return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+                beta = MIN(beta, eval);
+            }
+            if (alpha >= beta) {
+                if (!isTacticalMove(move)) storeQuietMove(move, depth);
+                return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+            }
+        }
+    }
+    nodes++;
+    bool maximizing = position[0] == 1;
+    //null move pruning
+    bool hasNullMoveBound = maximizing ? beta < 8191 : alpha > -8192;
+    if (depth > 2 && hasNullMoveBound && !pawnEndgame()
+    && !inCheck() && depth < maxDepth && activePieces() > 2) { //don't want to do this at the root node
+        uint64_t evalPass;
+        int enPassantSquare = position[5];
+        position[0] = 1 - position[0]; //make a null move
+        position[5] = 0;
+        currentZobrist ^= whiteToMove;
+        currentZobrist ^= blackToMove;
+        if (enPassantSquare != 0) currentZobrist ^= zobrist[enPassantSquare-1][12];
+        int nullDepth = depth - 3;
+        evalPass = maximizing
+        ? evalDepth(nullDepth, beta - 1, beta, BASE_LEFT_BIT)
+        : evalDepth(nullDepth, alpha, alpha + 1, BASE_LEFT_BIT);
+        position[0] = 1 - position[0]; //restore original position
+        position[5] = enPassantSquare;
+        currentZobrist ^= whiteToMove;
+        currentZobrist ^= blackToMove;
+        if (enPassantSquare != 0) currentZobrist ^= zobrist[enPassantSquare-1][12];
+        if (maximizing ? (evalPass >> 32) >= beta : (evalPass >> 32) <= alpha) {
+            return ((uint64_t)(maximizing ? beta : alpha)) << 32;
+        }
+    }
+    if (depth == 0) return ((uint64_t)evalQ(alpha, beta, 0)) << 32;
+    int quantity = generateMoves();
+    if (quantity == 0) {
+        if (inCheck()) return (position[0] == 1) ? (-4000ULL << 32) : (4000ULL << 32);
+        return 0;
+    }
+    sortMoves(quantity);
+    memmove(movesStorage[depth - 1], legalMoveList, quantity * sizeof(int));
+    int evaluation = maximizing ? -8192 : 8191;
+    int bestMove = 0;
+    for (int i = 0; i < quantity; i++) {
+        if (movesStorage[depth - 1][i] == 0) break;
+        int move = movesStorage[depth - 1][i];
+        int movedPiece = mailbox[extractStart(move) - 1];
+        int captured = mailbox[extractEnd(move) - 1];
+        bool wcsBefore = position[1] == 1;
+        bool wclBefore = position[2] == 1;
+        bool bcsBefore = position[3] == 1;
+        bool bclBefore = position[4] == 1;
+        int enPassantSquareBefore = position[5];
+        int halfmoveBefore = position[6];
+        uint64_t zobristBefore = currentZobrist;
+        makeMove(move);
+        int potential;
+        //principal variation search
+        //late move reductions, search the first move fully, then search subsequent moves with zero window and do a full search if it performs well
+        if (i == 0) {
+            potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32);
+        } else {
+            if (!isTacticalMove(move) && !inCheck() && (depth == 2 || depth == 3)) {
+                int trial = (int)(evalDepth(depth - 2, alpha, beta, BASE_LEFT_BIT) >> 32);
+                if (maximizing ? trial <= alpha : trial >= beta) potential = trial;
+                else potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32);
+            } else {
+                if (maximizing) {
+                    int trial = (int)(evalDepth(depth - 1, alpha, alpha + 1, BASE_LEFT_BIT) >> 32);
+                    potential = (trial > alpha) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32) : trial;
+                } else {
+                    int trial = (int)(evalDepth(depth - 1, beta - 1, beta, BASE_LEFT_BIT) >> 32);
+                    potential = (trial < beta) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32) : trial;
+                }
+            }
+        }
+        undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+        bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+        if (maximizing) {
+            if (potential > evaluation) {
+                evaluation = potential;
+                bestMove = movesStorage[depth - 1][i];
+            }
+            alpha = MAX(alpha, evaluation);
+        } else {
+            if (potential < evaluation) {
+                evaluation = potential;
+                bestMove = movesStorage[depth - 1][i];
+            }
+            beta = MIN(beta, evaluation);
+        }
+        if (alpha >= beta) {
+            if (!isTacticalMove(movesStorage[depth - 1][i]))
+            storeQuietMove(movesStorage[depth - 1][i], depth);
+            break;
+        }
+    }
+    bound = evaluation <= alphaOriginal ? 1 : evaluation >= betaOriginal ? -1 : 0;
+    store(evaluation, bestMove, depth, bound);
+    return (((uint64_t) evaluation) << 32) | bestMove;
+}
+
+void display() {
+    char output[64] = {0};
     for (int i = 0; i < 12; i++) {
         uint64_t bitboardCopy = pieceBoard[i];
         while (bitboardCopy != 0) {
-            int square = TRAILING_ZEROS(bitboardCopy);
-            mailbox[square] = i;
-            currentZobrist ^= zobrist[square][i];
-            bitboardCopy &= (bitboardCopy - 1);
+            output[TRAILING_ZEROS(bitboardCopy)] = getChar(i+1);
+            bitboardCopy &= (bitboardCopy-1);
         }
     }
-    currentZobrist ^= posData.toMove ? ZOBRIST_WHITE_TO_MOVE : ZOBRIST_BLACK_TO_MOVE;
-    if (posData.wcs) currentZobrist ^= ZOBRIST_WCS;
-    if (posData.wcl) currentZobrist ^= ZOBRIST_WCL;
-    if (posData.bcs) currentZobrist ^= ZOBRIST_BCS;
-    if (posData.bcl) currentZobrist ^= ZOBRIST_BCL;
-    if (posData.epSquare != -1) currentZobrist ^= zobrist[posData.epSquare][12];
-}
-uint64_t legalMoves(int square) {
-    long basic = legalMovesBasic(square);
-    long basicCopy = basic;
-    while (basicCopy != 0) {
-        Move candidate = {square, TRAILING_ZEROS(basicCopy)};
-        makeMove(candidate);
-        posData.toMove = 1 - posData.toMove;
-        if (inCheck()) basic ^= (basicCopy & (-basicCopy));
-        posData.toMove = 1 - posData.toMove;
-        restore();
-        basicCopy &= (basicCopy - 1);
-    }
-    int allowed;
-    if (!inCheck()) {
-        if (square == 4) {
-            if (posData.wcs && isEmpty(5) && isEmpty(6) && piecePresent(7, 4)) {
-                allowed = 1;
-                pieceBoard[0] = 32U;
-                if (inCheck()) allowed = 0;
-                pieceBoard[0] = 64U;
-                if (inCheck()) allowed = 0;
-                pieceBoard[0] = 16U;
-                if (allowed) basic |= 64U;
-            }
-            if (posData.wcl && isEmpty(3) && isEmpty(2) && isEmpty(1) && piecePresent(0, 4)) {
-                allowed = 1;
-                pieceBoard[0] = 8U;
-                if (inCheck()) allowed = 0;
-                pieceBoard[0] = 4U;
-                if (inCheck()) allowed = 0;
-                pieceBoard[0] = 16U;
-                if (allowed) basic |= 4U;
-            }
-        }
-        if (square == 60) {
-            if (posData.bcs && isEmpty(61) && isEmpty(62) && piecePresent(63, 5)) {
-                allowed = 1;
-                pieceBoard[1] = (u << 61);
-                if (inCheck()) allowed = 0;
-                pieceBoard[1] = (u << 62);
-                if (inCheck()) allowed = 0;
-                pieceBoard[1] = (u << 60);
-                if (allowed) basic |= (u << 62);
-            }
-            if (posData.bcl && isEmpty(59) && isEmpty(58) && isEmpty(57) && piecePresent(56, 5)) {
-                allowed = 1;
-                pieceBoard[1] = (u << 59);
-                if (inCheck()) allowed = 0;
-                pieceBoard[1] = (u << 58);
-                if (inCheck()) allowed = 0;
-                pieceBoard[1] = (u << 60);
-                if (allowed) basic |= (u << 58);
-            }
-        }
-    }
-    return basic;
-}
-uint64_t (*generateMoves(void) )[64] {
-    static uint64_t output[64];
-    uint64_t occupied = occupiedSquares(posData.toMove);
-    for (int i = 0; i < 64; i++) {
-        if ((occupied & (u << i)) != 0) output[i] = legalMoves(i);
-        else output[i] = 0;
-    }
-    return &output;
-}
-void display(void) {
     for (int i = 7; i >= 0; i--) {
         for (int j = 0; j < 8; j++) {
-            char display = getDisplay(mailbox[i * 8 + j]);
-            printf("%c ", display);
+            if (output[i * 8 + j] == 0) printf("  ");
+            else printf("%c ", output[i * 8 + j]);
         }
         printf("\n");
     }
 }
-void displayStats(void) {
+void displayStats() {
+    int materialCount = 0, pieceActivityCount = 0, centralControlCount = 0,
+    kingSafetyCount = 0, spaceCount = 0, rookCount = 0, outpostsCount = 0;
+    for (int s = 0; s < 64; s++) {
+        materialCount += material[s];
+        pieceActivityCount += pieceActivity[s];
+        centralControlCount += centralControl[s];
+        kingSafetyCount += kingSafety[s];
+        spaceCount += space[s];
+        rookCount += rooksSeventh[s];
+        outpostsCount += outposts[s];
+    }
     printf("Current zobrist hash: %llu\n", currentZobrist);
-    printf("In check? %s\n", inCheck() ? "yes" : "no");
-    printf("Legal moves: ");
-    uint64_t (*moves)[64] = generateMoves();
-    for (int i = 0; i < 64; i++) {
-        uint64_t moveSet = (*moves)[i];
-        char (*temp)[3] = parseSquareId(i);
-        char start[3];
-        start[0] = (*temp)[0];
-        start[1] = (*temp)[1];
-        start[2] = '\0';
-        while (moveSet != 0) {
-            char (*end)[3] = parseSquareId(TRAILING_ZEROS(moveSet));
-            printf("%s%s, ", start, *end);
-            moveSet &= (moveSet - 1);
-        }
+    if (inCheck()) printf("In check? yes\nLegal moves: ");
+    else printf("In check? no\nLegal moves: ");
+    int quantity = generateMoves();
+    for (int i = 0; i < quantity; i++) {
+        int start = extractStart(legalMoveList[i]);
+        int end = extractEnd(legalMoveList[i]);
+        int x1 = getX[start-1];
+        int y1 = getY[start-1];
+        int x2 = getX[end-1];
+        int y2 = getY[end-1];
+        printf("%c%d%c%d, ", ((char)(x1 + 96)), y1, ((char)(x2 + 96)), y2);
     }
-    printf("\n");
-    printf("Material count: %d\n", metricTotals.material);
-    printf("Piece activity differential: %d\n", metricTotals.pieceActivity);
-    printf("Central control differential: %d\n", metricTotals.centralControl);
-    printf("King safety differential: %d\n", metricTotals.kingSafety);
-    printf("Space differential: %d\n", metricTotals.space);
-    printf("Advanced rook differential: %d\n", metricTotals.advancedRooks);
-    printf("Outposts: %d\n", metricTotals.outposts);
-    printf("Number of really active pieces: 0\n");
-}
-void initializeSliderAttacks(int square, uint64_t mask, int pieceType) {
-    int spaceNeeded = 1 << BIT_COUNT(mask); //placeholder
-    if (pieceType == 4 || pieceType == 5) {
-        if (rookAttacks[square] == NULL) rookAttacks[square] = (uint64_t*)malloc(spaceNeeded * sizeof(uint64_t));
-        else rookAttacks[square] = (uint64_t*)realloc(rookAttacks[square], sizeof(rookAttacks[square]) + spaceNeeded * sizeof(uint64_t));
-        if (rookAttacks[square] == NULL) {
-            printf("HEAP IS FULL");
-            exit(1);
-        }
-    } else {
-        if (bishopAttacks[square] == NULL) bishopAttacks[square] = (uint64_t*)malloc(spaceNeeded * sizeof(uint64_t));
-        else bishopAttacks[square] = (uint64_t*)realloc(bishopAttacks[square], sizeof(bishopAttacks[square]) + spaceNeeded * sizeof(uint64_t));
-        if (bishopAttacks[square] == NULL) {
-            printf("HEAP IS FULL");
-            exit(1);
-        }
+    sortMoves(quantity);
+    printf("\nAfter move ordering: ");
+    for (int i = 0; i < quantity; i++) {
+        int start = extractStart(legalMoveList[i]);
+        int end = extractEnd(legalMoveList[i]);
+        int x1 = getX[start-1];
+        int y1 = getY[start-1];
+        int x2 = getX[end-1];
+        int y2 = getY[end-1];
+        printf("%c%d%c%d, ", ((char)(x1 + 96)), y1, ((char)(x2 + 96)), y2);
     }
-    for (int index = 0; index < spaceNeeded; index++) {
-        uint64_t occupancy = 0U;
-        uint64_t remainingMask = mask;
-        int bitIndex = 0;
-        while (remainingMask != 0) {
-            uint64_t bit = remainingMask & (-remainingMask);
-            if ((index & (1 << bitIndex)) != 0) occupancy |= bit;
-            remainingMask ^= bit;
-            bitIndex++;
-        }
-        if (pieceType == 4 || pieceType == 5) rookAttacks[square][index] = fill(square, occupancy, pieceType);
-        else bishopAttacks[square][index] = fill(square, occupancy, pieceType);
-    }
-}
-int gameStatus(void) {
-    int numberOfMoves = 0;
-    uint64_t pieces = occupiedSquares(posData.toMove);
-    while (pieces != 0) {
-        numberOfMoves += BIT_COUNT(legalMoves(TRAILING_ZEROS(pieces)));
-        pieces &= (pieces - 1);
-    }
-    if (numberOfMoves > 0) {
-        if (!sufficientMaterial() || posData.halfmove > 100) return 3;
-    }
-    if (inCheck()) return (posData.toMove ? 2 : 1);
-    return 3;
-}
-int evalQ(int alpha, int beta) {
-    for (int i = 0; i < 64; i++) metricTotals.total += metrics.total[i];
-    return metricTotals.total;
-}
-Output evalDepth(int depth, int alpha, int beta, int stop) {
-    Move bestMove = {-1, -1};
-    Output out = {(posData.toMove ? -2147483648 : 2147483647), bestMove, -1};
-    if (!stop) {
-        switch (gameStatus()) {
-            case 1: 
-                out.eval = 2147483647;
-                return out;
-            case 2: 
-                out.eval = -2147483648;
-                return out;
-            case 3: return out;
-        }
-        int64_t start = nanos();
-        nodes++;
-        int alphaOriginal = alpha;
-        int betaOriginal = beta;
-        int bound = 0;
-        uint64_t (*moves)[64] = generateMoves();
-        for (int i = 0; i < 64; i++) {
-            uint64_t moveSet = (*moves)[i];
-            if (moveSet == 0) continue;
-            while (moveSet != 0) {
-                Move individual = {i, TRAILING_ZEROS(moveSet)};
-                int nodeInCheck = inCheck();
-                int reduce = depth > 2 && !isTacticalMove(individual) && !nodeInCheck;
-                makeMove(individual);
-                int potential;
-                if (!posData.toMove) {
-                    Output trial = evalDepth(depth - 1, alpha, alpha+1, 0);
-                    if (trial.eval > alpha) potential = (evalDepth(depth - 1, alpha, beta, 0)).eval;
-                    else potential = trial.eval;
-                } else {
-                    Output trial = evalDepth(depth - 1, beta-1, beta, 0);
-                    if (trial.eval < beta) potential = (evalDepth(depth - 1, alpha, beta, 0)).eval;
-                    else potential = trial.eval;
-                }
-                restore();
-                if (posData.toMove) {
-                    if (potential > out.eval) {
-                        out.eval = potential;
-                        bestMove.start = individual.start;
-                        bestMove.end = individual.end;
-                    }
-                    if (out.eval > alpha) alpha = out.eval;
-                } else {
-                    if (potential < out.eval) {
-                        out.eval = potential;
-                        bestMove.start = individual.start;
-                        bestMove.end = individual.end;
-                    }
-                    if (out.eval < beta) beta = out.eval;
-                }
-                if (alpha >= beta) {
-                    if (!isTacticalMove(individual)) storeQuietMove(individual, depth);
-                    break;
-                }
-            }
-        }
-        int64_t end = nanos();
-        if (end - start > limit) stop = 1;
-    }
-    out.bestMove = bestMove;
-    return out;
-}
-int initialize(void) {
-    srand(427469740);
-    for (int i = 0; i < 64; i++) {
-        metricTotals.total += metrics.total[i];
-        metricTotals.material += metrics.material[i];
-        metricTotals.pieceActivity += metrics.pieceActivity[i];
-        metricTotals.centralControl += metrics.centralControl[i];
-        metricTotals.kingSafety += metrics.kingSafety[i];
-        metricTotals.space += metrics.space[i];
-        metricTotals.advancedRooks += metrics.advancedRooks[i];
-        metricTotals.outposts += metrics.outposts[i];
-        for (int j = 0; j < 13; j++) zobrist[i][j] = largeRand();
-        mailbox[i] = -1;
-        initializeSliderAttacks(i, rookVision[i], 4); // Rook
-        initializeSliderAttacks(i, bishopVision[i], 6); // Bishop
-    }
-    return 0;
+    if (simpleCheckmate() == 0) printf("\nCheckmate algorithm activated? no\n");
+    else printf("\nCheckmate algorithm activated? yes\n");
+    printf("Material count: %d\n", materialCount);
+    printf("Piece activity differential: %d\n", pieceActivityCount);
+    printf("Central control differential: %d\n", centralControlCount);
+    printf("King safety differential: %d\n", kingSafetyCount);
+    printf("Space differential: %d\n", spaceCount);
+    printf("Advanced rook differential: %d\n", rookCount);
+    printf("Outposts: %d\n", outpostsCount);
+    int active = activePieces();
+    printf("Number of really active pieces: %d\n", active);
+    printf("Endgame multiplier: %f\n", currentEndgamePercent);
+    float staticEval = currentCount() / 10.0f;
+    printf("Static evaluation: %f\n", staticEval);
 }
 int main() {
-    printf("Initializing... ");
-    if (initialize()) {
-        printf("failed");
+    printf("Initializing...");
+    srand(0x23C92E2A);
+    rookAttacks = malloc(64 * sizeof(*rookAttacks));
+    if (rookAttacks == NULL) return 1;
+    bishopAttacks = malloc(64 * sizeof(*bishopAttacks));
+    if (bishopAttacks == NULL) {
+        free(rookAttacks);
+        rookAttacks = NULL;
         return 1;
     }
-    printf("done\n");
-    printf("FEN: ");
-    char fen[100];
-    fgets(fen, sizeof(fen), stdin);
-    int elementNumber = 1, row = 7, column = 0;
-    for (int i = 0; i < 100; i++) {
-        if (fen[i] == ' ') {
-            if (elementNumber == 1 && row != 0) {
-                printf("Invalid FEN board: row %d", row);
-                return 1;
+    for (int i = 0; i < 64; i++) {
+        int rookSize = 1 << (64 - rookShifts[i]);
+        rookAttacks[i] = malloc(rookSize * sizeof(uint64_t));
+        if (rookAttacks[i] == NULL) {
+            for (int j = 0; j < i; j++) {
+                free(rookAttacks[j]);
+                rookAttacks[j] = NULL;
             }
-            elementNumber++;
+            free(rookAttacks);
+            rookAttacks = NULL;
+            return 1;
+        }
+    }
+    for (int i = 0; i < 64; i++) {
+        int bishopSize = 1 << (64 - bishopShifts[i]);
+        bishopAttacks[i] = malloc(bishopSize * sizeof(uint64_t));
+        if (bishopAttacks[i] == NULL) {
+            for (int j = 0; j < 64; j++) {
+                free(rookAttacks[j]);
+                rookAttacks[j] = NULL;
+            }
+            free(rookAttacks);
+            rookAttacks = NULL;
+            for (int j = 0; j < i; j++) {
+                free(bishopAttacks[j]);
+                bishopAttacks[j] = NULL;
+            }
+            free(bishopAttacks);
+            bishopAttacks = NULL;
+            return 1;
+        }
+    }
+    for (int i = 0; i < 64; i++) {
+        rookRelevant[i] = relevantRookMask(i);
+        bishopRelevant[i] = relevantBishopMask(i);
+        int rookSubsets = 1 << POPCOUNT(rookRelevant[i]);
+        for (int subset = 0; subset < rookSubsets; subset++) {
+            uint64_t blockers = expand(subset, rookRelevant[i]);
+            int index = (int) ((blockers * rookMagics[i]) >> rookShifts[i]);
+            rookAttacks[i][index] = fillWithRook(i, blockers);
+        }
+        int bishopSubsets = 1 << POPCOUNT(bishopRelevant[i]);
+        for (int subset = 0; subset < bishopSubsets; subset++) {
+            uint64_t blockers = expand(subset, bishopRelevant[i]);
+            int index = (int) ((blockers * bishopMagics[i]) >> bishopShifts[i]);
+            bishopAttacks[i][index] = fillWithBishop(i, blockers);
+        }
+        for (int j = 0; j < 64; j++) {
+            int x1 = getX[i];
+            int y1 = getY[i];
+            int x2 = getX[j];
+            int y2 = getY[j];
+            float hypotenuse = (float) hypot(x2 - x1, y2 - y1);
+            for (int k = 0; k < 13; k++)
+            safetyMultipliers[i][j][k] = (i == j || hypotenuse > 3) ? 0.0f : ABS(materialWorth[k]) * 0.1f / hypotenuse;
+        }
+        translateSquare[i][0] = translate(i+1, 1, 0);
+        translateSquare[i][1] = translate(i+1, 1, 1);
+        translateSquare[i][2] = translate(i+1, 0, 1);
+        translateSquare[i][3] = translate(i+1, -1, 1);
+        translateSquare[i][4] = translate(i+1, -1, 0);
+        translateSquare[i][5] = translate(i+1, -1, -1);
+        translateSquare[i][6] = translate(i+1, 0, -1);
+        translateSquare[i][7] = translate(i+1, 1, -1);
+        for (int j = 0; j < 13; j++) zobrist[i][j] = randomLong();
+    }
+    empty = randomLong();
+    whiteToMove = randomLong();
+    blackToMove = randomLong();
+    zobristWCS = randomLong();
+    zobristWCL = randomLong();
+    zobristBCS = randomLong();
+    zobristBCL = randomLong();
+    currentZobrist = empty;
+    for (int i = 0; i < 8; i++) {
+        whitePawnFiles[i] = (pieceBoard[10] & fileref[i]) != 0;
+        blackPawnFiles[i] = (pieceBoard[11] & fileref[i]) != 0;
+    }
+    uint64_t whiteMask, blackMask;
+    for (int i = 0; i < 65536; i++) {
+        whiteMask = ((uint64_t) (i)) << 8;
+        blackMask = ((uint64_t) (i)) << 40;
+        whiteHoleRef[i] = getWhiteHoles(whiteMask);
+        blackHoleRef[i] = getBlackHoles(blackMask);
+    }
+    for (int i = 0; i < 256; i++) {
+        for (int j = 0; j < 256; j++) {
+            int index = i * 256 + j;
+            for (int k = 0; k < 8; k++) {
+                whitePawnFiles[k] = false;
+                blackPawnFiles[k] = false;
+            }
+            uint64_t whitePawnBits = j;
+            uint64_t blackPawnBits = i;
+            while (whitePawnBits != 0) {
+                whitePawnFiles[TRAILING_ZEROS(whitePawnBits)] = true;
+                whitePawnBits &= (whitePawnBits - 1);
+            }
+            while (blackPawnBits != 0) {
+                blackPawnFiles[TRAILING_ZEROS(blackPawnBits)] = true;
+                blackPawnBits &= (blackPawnBits - 1);
+            }
+            for (int k = 0; k < 8; k++) {
+                int helpingNeighbors = 0, opposingNeighbors = 0;
+                if (whitePawnFiles[k] && !blackPawnFiles[k]) {
+                    if (k != 0) {
+                        if (whitePawnFiles[k-1]) helpingNeighbors++;
+                        if (blackPawnFiles[k-1]) opposingNeighbors++;
+                    }
+                    if (k != 7) {
+                        if (whitePawnFiles[k+1]) helpingNeighbors++;
+                        if (blackPawnFiles[k+1]) opposingNeighbors++;
+                    }
+                    if (opposingNeighbors == 0) passedPawnRef[index][0] |= fileref[k];
+                    else if (helpingNeighbors > opposingNeighbors) {
+                        passedPawnRef[index][2] |= fileref[k];
+                        if (k != 0 && whitePawnFiles[k-1]) passedPawnRef[index][4] |= fileref[k-1];
+                        if (k != 7 && whitePawnFiles[k+1]) passedPawnRef[index][4] |= fileref[k+1];
+                    }
+                } else if (blackPawnFiles[k] && !whitePawnFiles[k]) {
+                    if (k != 0) {
+                        if (blackPawnFiles[k-1]) helpingNeighbors++;
+                        if (whitePawnFiles[k-1]) opposingNeighbors++;
+                    }
+                    if (k != 7) {
+                        if (blackPawnFiles[k+1]) helpingNeighbors++;
+                        if (whitePawnFiles[k+1]) opposingNeighbors++;
+                    }
+                    if (opposingNeighbors == 0) passedPawnRef[index][1] |= fileref[k];
+                    else if (helpingNeighbors > opposingNeighbors) {
+                        passedPawnRef[index][3] |= fileref[k];
+                        if (k != 0 && blackPawnFiles[k-1]) passedPawnRef[index][5] |= fileref[k-1];
+                        if (k != 7 && blackPawnFiles[k+1]) passedPawnRef[index][5] |= fileref[k+1];
+                    }
+                }
+            }
+        }
+    }
+    for (int k = 0; k < 8; k++) {
+        whitePawnFiles[k] = false;
+        blackPawnFiles[k] = false;
+    }
+    printf("done\nFEN: ");
+    char fen[256];
+    if (fgets(fen, sizeof fen, stdin) == NULL) {
+        fprintf(stderr, "Failed to read FEN input.\n");
+        freeEverything();
+        return 1;
+    }
+    int i = 0, element = 1, row = 8, column = 1;
+    char current = fen[i];
+    do {
+        if (current == ' ') {
+            element++;
+            current = fen[++i];
             continue;
         }
-        if (fen[i] == '/') {
-            if (column != 8 || elementNumber != 1) {
-                printf("Invalid FEN board: row %d", row);
-                return 1;
-            }
-            row--;
-            column = 0;
+        if (current == '\0') {
+            current = fen[++i];
             continue;
         }
-        int digit;
-        switch (elementNumber) {
+        switch (element) {
             case 1:
-                int pieceid = getId(fen[i]);
-                digit = fen[i] - 48;
-                if (digit > 0 && digit <= 8) {
-                    column += digit;
+                if (current == '/') {
+                    row--;
+                    column = 1;
+                } else if (isdigit((unsigned char)current)) {
+                    column += (int)(current - '0');
                 } else {
-                    mailbox[row * 8 + column] = pieceid;
-                    pieceBoard[pieceid] |= (u << (row * 8 + column));
-                    currentZobrist ^= zobrist[row * 8 + column][pieceid];
+                    int id = getId(current);
+                    if (id == 0) {
+                        fprintf(stderr, "Invalid FEN element 1");
+                        freeEverything();
+                        return 1;
+                    }
+                    int square = (row - 1) * 8 + column;
+                    mailbox[square-1] = id;
+                    pieceBoard[id-1] |= (1ULL << (square-1));
+                    currentZobrist ^= zobrist[square-1][id-1];
                     column++;
                 }
                 break;
             case 2:
-                if (fen[i] == 'w') {
-                    posData.toMove = 1;
-                    currentZobrist ^= ZOBRIST_WHITE_TO_MOVE;
-                } else if (fen[i] == 'b') {
-                    posData.toMove = 0;
-                    currentZobrist ^= ZOBRIST_BLACK_TO_MOVE;
+                if (current == 'w') {
+                    position[0] = 1;
+                    currentZobrist ^= whiteToMove;
+                } else if (current == 'b') {
+                    position[0] = 0;
+                    currentZobrist ^= blackToMove;
                 } else {
-                    printf("Invalid FEN element 2");
+                    fprintf(stderr, "Invalid FEN element 2");
+                    freeEverything();
                     return 1;
                 }
                 break;
             case 3:
-                switch (fen[i]) {
+                switch (current) {
                     case '-': break;
-                    case 'K':
-                        posData.wcs = 1;
-                        currentZobrist ^= ZOBRIST_WCS;
-                        break;
-                    case 'Q':
-                        posData.wcl = 1;
-                        currentZobrist ^= ZOBRIST_WCL;
-                        break;
-                    case 'k':
-                        posData.bcs = 1;
-                        currentZobrist ^= ZOBRIST_BCS;
-                        break;
-                    case 'q':
-                        posData.bcl = 1;
-                        currentZobrist ^= ZOBRIST_BCL;
-                        break;
-                    default:
-                        printf("Invalid FEN element 3");
-                        return 1;
+                    case 'K': position[1] = 1; currentZobrist ^= zobristWCS; break;
+                    case 'Q': position[2] = 1; currentZobrist ^= zobristWCL; break;
+                    case 'k': position[3] = 1; currentZobrist ^= zobristBCS; break;
+                    case 'q': position[4] = 1; currentZobrist ^= zobristBCL; break;
+                    default: fprintf(stderr, "Invalid FEN element 3"); freeEverything(); return 1;
                 }
                 break;
             case 4:
-                digit = fen[i] - 48;
-                if (digit >= 0 && digit < 8) {
-                    posData.epSquare += 8 * (digit - 1);
-                } else if (digit >= 48 && digit < 56) {
-                    posData.epSquare += (digit - 49);
-                } else if (fen[i] != '-') {
-                    printf("Invalid FEN element 4");
-                    return 1;
+                switch (current) {
+                    case '-': break;
+                    case 'a': case 'b': case 'c': case 'd':
+                    case 'e': case 'f': case 'g': case 'h':
+                        position[5] = (int)(current - '`');
+                        current = fen[++i];
+                        if (current == '3') position[5] += 16;
+                        else if (current == '6') position[5] += 40;
+                        else {
+                            fprintf(stderr, "Invalid FEN element 4");
+                            freeEverything();
+                            return 1;
+                        }
+                        currentZobrist ^= zobrist[position[5]-1][12];
+                        break;
+                    default: fprintf(stderr, "Invalid FEN element 4"); freeEverything(); return 1;
                 }
                 break;
             case 5:
-                posData.halfmove = (int) (fen[i] - 48);
-                break;
-            case 6: break;
-            default:
-                printf("Invalid FEN sequence");
-                return 1;
-        }
-    }
-    if (posData.epSquare != 0) currentZobrist ^= zobrist[posData.epSquare][12];
-    printf("Depth (number of full moves): ");
-    scanf("%d", &maxDepth);
-    maxDepth *= 2;
-    printf("Time limit: ");
-    scanf("%d", &limit);
-    limit *= 1e9;
-    display();
-    displayStats();
-    if (maxDepth > 0) {
-        for (int depth = 1; depth <= maxDepth; depth++) {
-            printf("Running at depth: %d\n", depth);
-            printf("Calculating...\n");
-            int64_t start = nanos();
-            Output previous = evalDepth(depth, MIN, MAX, 0);
-            int64_t end = nanos();
-            double secondsTaken = (start - end) / 1000000000.0;
-            double nps = nodes / secondsTaken;
-            double evalOut = (previous).eval / 10.0;
-            char (*bestStart)[3] = parseSquareId(previous.bestMove.start);
-            char (*bestEnd)[3] = parseSquareId(previous.bestMove.end);
-            if (previous.special == 1) {
-                printf("Search time exceeded at depth %d\n", depth);
-                printf("Evaluation: %lf\n", evalOut);
-                printf("Best move: %s%s\n", *bestStart, *bestEnd);
-                for (int i = 0; i < 64; i++) {
-                    if (rookAttacks[i] != NULL) free(rookAttacks[i]);
-                    if (bishopAttacks[i] != NULL) free(bishopAttacks[i]);
-                    rookAttacks[i] = NULL;
-                    bishopAttacks[i] = NULL;
+                if (!isdigit((unsigned char)current)) {
+                    fprintf(stderr, "Invalid FEN element 5");
+                    freeEverything();
+                    return 1;
                 }
-                return 0;
+                if (fen[i+1] == ' ') position[6] = (int)(current - '0');
+                else {
+                    position[6] = (int)(current - '0');
+                    position[6] *= 10;
+                    current = fen[++i];
+                    if (fen[i+1] == ' ') position[6] += (int)(current - '0');
+                    else {
+                        //triple digit halfmove counter means the game is already over
+                        fprintf(stderr, "Game already over by 50 move rule");
+                        freeEverything();
+                        return 1;
+                    } 
+                }
+                break;
+            default: break;
+        }
+        current = fen[++i];
+    } while (current != '\0');
+    whitePieceSquares = occupiedSquares(true);
+    blackPieceSquares = occupiedSquares(false);
+    friendlyPieceSquares = occupiedSquares(position[0] == 1);
+    enemyPieceSquares = occupiedSquares(position[0] == 0);
+    pieceSquares = whitePieceSquares | blackPieceSquares;
+    updateEvaluation(pieceSquares);
+    updateEndgamePercent();
+    for (int j = 0; j < 64; j++) absolutePinRestrictions[j] = -1ULL;
+    int showStats = 0;
+    printf("Show stats? ");
+    scanf("%d", &showStats);
+    if (showStats) {
+        display();
+        displayStats();
+    }
+    if (!sufficientMaterial()) {
+        fprintf(stderr, "Game already over by insufficient material");
+        freeEverything();
+        return 1;
+    }
+    int quantity = generateMoves();
+    if (quantity == 0) {
+        fprintf(stderr, "Game already over");
+        freeEverything();
+        return 1;
+    }
+    printf("Depth: ");
+    scanf("%d", &maxDepth);
+    uint64_t lastCompleted = BASE_LEFT_BIT;
+    while (maxDepth > 100) {
+        printf("Can't go beyond that. Depth: ");
+        scanf("%d", &maxDepth);
+    }
+    if (maxDepth >= 0) {
+        for (int j = 0; j <= maxDepth; j++){
+            printf("Running at depth: %d\n", j);
+            printf("Calculating...\n");
+            uint64_t start = getNanos();
+            nodes = 0ULL;
+            lastCompleted = evalDepth(j, -8192, 8191, lastCompleted);
+            float timeTaken = (getNanos() - start) / 1000000000.0f;
+            int raw = (int)(lastCompleted >> 32);
+            float rawEval = raw;
+            float evaluation = rawEval / 10.0f; // convert decipawns (1/10 pawn) to pawns
+            if (evaluation == 819.1 || evaluation == -819.2) {
+                printf("%c[33m", escape);
+                printf("Evaluation: %f", evaluation);
+                printf("%c[0m", escape);
+                printf("\n");
             }
-            printf("Evaluation: %lf\n", evalOut);
-            printf("Best move: %s%s\n", *bestStart, *bestEnd);
-            printf("Nodes per second: %lf\n", nps);
-            printf("in %lf seconds\n\n", secondsTaken);
+            else printf("Evaluation: %f\n", evaluation);
+            int bestMove = (int)(lastCompleted & 0xffffffffL);
+            int moveStart = extractStart(bestMove);
+            int moveEnd = extractEnd(bestMove);
+            int x1 = getX[moveStart-1];
+            int y1 = getY[moveStart-1];
+            int x2 = getX[moveEnd-1];
+            int y2 = getY[moveEnd-1];
+            printf("Best move: %c%d%c%d\n", ((char)(x1 + 96)), y1, ((char)(x2 + 96)), y2);
+            printf("in %f seconds\n", timeTaken);
+            printf("Total nodes searched: %" PRIu64 "\n", nodes);
+            printf("Nodes per second: %f\n\n", (nodes / timeTaken));
         }
     }
-    for (int i = 0; i < 64; i++) {
-        if (rookAttacks[i] != NULL) free(rookAttacks[i]);
-        if (bishopAttacks[i] != NULL) free(bishopAttacks[i]);
-        rookAttacks[i] = NULL;
-        bishopAttacks[i] = NULL;
-    }
+    freeEverything();
     return 0;
 }
