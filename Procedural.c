@@ -1991,9 +1991,9 @@ void displayStats() {
 int main() {
     printf("Initializing...");
     srand(0x23C92E2A);
-    rookAttacks = malloc(64 * sizeof(*rookAttacks));
+    rookAttacks = (uint64_t **)malloc(64 * sizeof(*rookAttacks));
     if (rookAttacks == NULL) return 1;
-    bishopAttacks = malloc(64 * sizeof(*bishopAttacks));
+    bishopAttacks = (uint64_t **)malloc(64 * sizeof(*bishopAttacks));
     if (bishopAttacks == NULL) {
         free(rookAttacks);
         rookAttacks = NULL;
@@ -2001,7 +2001,7 @@ int main() {
     }
     for (int i = 0; i < 64; i++) {
         int rookSize = 1 << (64 - rookShifts[i]);
-        rookAttacks[i] = malloc(rookSize * sizeof(uint64_t));
+        rookAttacks[i] = (uint64_t *)malloc(rookSize * sizeof(uint64_t));
         if (rookAttacks[i] == NULL) {
             for (int j = 0; j < i; j++) {
                 free(rookAttacks[j]);
@@ -2014,7 +2014,7 @@ int main() {
     }
     for (int i = 0; i < 64; i++) {
         int bishopSize = 1 << (64 - bishopShifts[i]);
-        bishopAttacks[i] = malloc(bishopSize * sizeof(uint64_t));
+        bishopAttacks[i] = (uint64_t *)malloc(bishopSize * sizeof(uint64_t));
         if (bishopAttacks[i] == NULL) {
             for (int j = 0; j < 64; j++) {
                 free(rookAttacks[j]);
