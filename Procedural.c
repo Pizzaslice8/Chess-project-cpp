@@ -821,6 +821,8 @@ void update(int square) {
     if ((pieceVision & (1ULL << 36)) != 0 && piece != 1 && piece != 2)
     centralControl[square-1] = centralControl[square-1] + modifier;
     material[square-1] = materialWorth[piece];
+    int equivalentY = 9 - getY[square-1];
+    int equivalent = getX[square-1] + 8 * (equivalentY - 1);
     int addition;
     switch (piece) {
         case 3:
@@ -865,9 +867,6 @@ void update(int square) {
             }
             break;
         case 10:
-            int squareid = square - 1;
-            int equivalentY = 9 - getY[squareid];
-            int equivalent = getX[squareid] + 8 * (equivalentY - 1);
             pieceActivity[square-1] = modifier * knightBonus[equivalent-1];
             if (((1ULL << (square - 1)) & whiteHoleRef[(int)((pieceBoard[10] & 0xffff00ULL) >> 8)]) != 0) {
                 if (piecePresent(12, translateSquare[square-1][1])
@@ -1365,17 +1364,6 @@ bool bcsBefore, bool bclBefore, int enPassantSquareBefore, int halfmoveBefore, u
     int pieceAfter = mailbox[end-1];
     bool enPassantCapture = end == enPassantSquareBefore && (movedPiece == 11 || movedPiece == 12);
     bool tacticalMove = captured != 0 || enPassantCapture;
-    uint64_t changedSquares = (1ULL << (start - 1)) | (1ULL << (end - 1));
-    if (enPassantCapture) changedSquares |= 1ULL << ((movedPiece == 11) ? end - 9 : end + 7);
-    if (movedPiece == 1 && start == 5) {
-        if (end == 3) changedSquares |= 1ULL | (1ULL << 3);
-        if (end == 7) changedSquares |= (1ULL << 7) | (1ULL << 5);
-    }
-    if (movedPiece == 2 && start == 61) {
-        if (end == 59) changedSquares |= (1ULL << 56) | (1ULL << 59);
-        if (end == 63) changedSquares |= (1ULL << 63) | (1ULL << 61);
-    }
-    changedSquares++; changedSquares--; //I hate having to do this
     position[0] = 1 - position[0];
     position[5] = enPassantSquareBefore;
     position[6] = halfmoveBefore;
