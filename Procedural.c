@@ -10,7 +10,7 @@
 
 #define RIGHT_BITS_ONLY 0x7fffffffULL
 #define LEFT_BITS_ONLY 0xffffffff80000000ULL
-#define BASE_LEFT_BIT 0x80000000ULL
+#define BASE_LEFT_BIT 0x80000000LL
 #define COLOR(p) ((p) % 2 == 1)
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
@@ -29,8 +29,8 @@ int movesStorage[102][218];
 int movesStorageQ[5][218];
 int legalMoveList[218];
 int tacticalMoves[218];
-uint64_t movesWithScores[218];
-uint64_t tacticalMovesWithScores[218];
+int64_t movesWithScores[218];
+int64_t tacticalMovesWithScores[218];
 uint64_t absolutePinRestrictions[64];
 bool whitePawnFiles[8];
 bool blackPawnFiles[8];
@@ -289,8 +289,8 @@ uint64_t randomLong(void) {
     return (((uint64_t)(rand())) << 48) | (((uint64_t)(rand())) << 32) | (((uint64_t)(rand())) << 16) | ((uint64_t)(rand()));
 }
 int compareLongs(const void *a, const void *b) {
-    uint64_t arg1 = *(const uint64_t *)a;
-    uint64_t arg2 = *(const uint64_t *)b;
+    int64_t arg1 = *(const int64_t *)a;
+    int64_t arg2 = *(const int64_t *)b;
 
     if (arg1 < arg2) return -1;
     if (arg1 > arg2) return 1;
@@ -1117,7 +1117,7 @@ void makeMove(int move) {
                 currentZobrist ^= zobristWCL;
             }
             if (start == 5 && end == 3) {
-                //white castle uint64_t
+                //white castle long
                 pieceBoard[4] |= (1ULL << 3);
                 pieceBoard[4] ^= 1ULL;
                 mailbox[3] = 5;
@@ -1145,7 +1145,7 @@ void makeMove(int move) {
                 currentZobrist ^= zobristBCL;
             }
             if (start == 61 && end == 59) {
-                //black castle uint64_t
+                //black castle long
                 pieceBoard[5] |= (1ULL << 59);
                 pieceBoard[5] ^= (1ULL << 56);
                 mailbox[59] = 6;
@@ -1321,7 +1321,6 @@ void makeMove(int move) {
         worthUpdatingDiagonal |= getBitboard(7, pieceSquares, 7);
     }
     if (start == 61 && end == 59) {
-        //black castle uint64_t
         update(57);
         update(60);
         worthUpdatingHorizontal |= getBitboard(56, pieceSquares, 5);
@@ -1330,7 +1329,6 @@ void makeMove(int move) {
         worthUpdatingDiagonal |= getBitboard(59, pieceSquares, 7);
     }
     if (start == 61 && end == 63) {
-        //black castle short
         update(62);
         update(64);
         worthUpdatingHorizontal |= getBitboard(61, pieceSquares, 5);
@@ -1618,17 +1616,17 @@ void sortMoves(int quantity) {
     int hashedMove = (t == -1) ? 0 : extractTranspositionData(dataStorage[t], 1);
     for (int j = 0; j < quantity; j++) {
         if (t >= 0 && hashedMove == legalMoveList[j]) {
-            movesWithScores[j] = 0x8000000000000000ULL | (hashedMove & 0xffffffffL);
+            movesWithScores[j] = -0x8000000000000000LL | (hashedMove & 0xffffffffLL);
             continue;
         }
         int score = calculateScore(legalMoveList[j]);
-        movesWithScores[j] = (((uint64_t) (~score)) << 32) | (legalMoveList[j] & 0xffffffffL);
+        movesWithScores[j] = (((int64_t) (~score)) << 32) | (legalMoveList[j] & 0xffffffffLL);
     }
     //Insertion sort is only faster for small lists
-    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(uint64_t), compareLongs);
+    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(int64_t), compareLongs);
     else {
         for (int i = 1; i < quantity; i++) {
-            uint64_t value = movesWithScores[i];
+            int64_t value = movesWithScores[i];
             int j = i;
             while (j > 0 && movesWithScores[j-1] > value) {
                 movesWithScores[j] = movesWithScores[j-1];
@@ -1650,12 +1648,12 @@ void sortTacticalMoves(int quantity) {
         materialGain -= (piece == 1 || piece == 2) ? 180 : abs(materialWorth[piece]);
         if ((piece == 11 && end >= 57) || (piece == 12 && end <= 8)) materialGain += 80;
         materialGain += 180;
-        tacticalMovesWithScores[i] = (((uint64_t) (~materialGain)) << 32) | (move & 0xffffffffL);
+        tacticalMovesWithScores[i] = (((int64_t) (~materialGain)) << 32) | (move & 0xffffffffL);
     }
-    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(uint64_t), compareLongs);
+    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(int64_t), compareLongs);
     else {
         for (int i = 1; i < quantity; i++) {
-            uint64_t value = tacticalMovesWithScores[i];
+            int64_t value = tacticalMovesWithScores[i];
             int j = i;
             while (j > 0 && tacticalMovesWithScores[j-1] > value) {
                 tacticalMovesWithScores[j] = tacticalMovesWithScores[j-1];
@@ -1787,7 +1785,7 @@ int evalQ(int alpha, int beta, int depth) {
     }
     return best;
 }
-uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
+int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
     if (depth == maxDepth) {
         for (int i = 0; i < 4096; i++) killerMoves[i] = false;
     }
@@ -1798,7 +1796,7 @@ uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
         //in case previousResult[0] is less than 50 away from -8192
         int higher = (evalOnly < 8191) ? evalOnly + 50 : 8191;
         //in case previousResult[0] is less than 50 away from 8191
-        uint64_t shallowSearch = evalDepth(depth, lower, higher, BASE_LEFT_BIT);
+        int64_t shallowSearch = evalDepth(depth, lower, higher, BASE_LEFT_BIT);
         if ((shallowSearch >> 32) < higher && (shallowSearch >> 32) > lower) return shallowSearch;
     }
     int alphaOriginal = alpha;
@@ -1810,18 +1808,18 @@ uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
             int eval = extractTranspositionData(dataStorage[t], 0);
             int move = extractTranspositionData(dataStorage[t], 1);
             int boundFound = extractTranspositionData(dataStorage[t], 3);
-            if (boundFound == 0) return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+            if (boundFound == 0) return (((int64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
             if (boundFound == -1) {
-                if (eval >= beta) return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+                if (eval >= beta) return (((int64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
                 alpha = MAX(alpha, eval);
             }
             if (boundFound == 1) {
-                if (eval <= alpha) return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+                if (eval <= alpha) return (((int64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
                 beta = MIN(beta, eval);
             }
             if (alpha >= beta) {
                 if (!isTacticalMove(move)) storeQuietMove(move, depth);
-                return (((uint64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
+                return (((int64_t)eval) << 32) | (move & RIGHT_BITS_ONLY);
             }
         }
     }
@@ -1831,7 +1829,7 @@ uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
     bool hasNullMoveBound = maximizing ? beta < 8191 : alpha > -8192;
     if (depth > 2 && hasNullMoveBound && !pawnEndgame()
     && !inCheck() && depth < maxDepth && activePieces() > 2) { //don't want to do this at the root node
-        uint64_t evalPass;
+        int64_t evalPass;
         int enPassantSquare = position[5];
         position[0] = 1 - position[0]; //make a null move
         position[5] = 0;
@@ -1848,13 +1846,13 @@ uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
         currentZobrist ^= blackToMove;
         if (enPassantSquare != 0) currentZobrist ^= zobrist[enPassantSquare-1][12];
         if (maximizing ? (evalPass >> 32) >= beta : (evalPass >> 32) <= alpha) {
-            return ((uint64_t)(maximizing ? beta : alpha)) << 32;
+            return ((int64_t)(maximizing ? beta : alpha)) << 32;
         }
     }
-    if (depth == 0) return ((uint64_t)evalQ(alpha, beta, 0)) << 32;
+    if (depth == 0) return ((int64_t)evalQ(alpha, beta, 0)) << 32;
     int quantity = generateMoves();
     if (quantity == 0) {
-        if (inCheck()) return (position[0] == 1) ? (-4000ULL << 32) : (4000ULL << 32);
+        if (inCheck()) return (position[0] == 1) ? (-4000LL << 32) : (4000LL << 32);
         return 0;
     }
     sortMoves(quantity);
@@ -1917,7 +1915,7 @@ uint64_t evalDepth(int depth, int alpha, int beta, uint64_t previousResult) {
     }
     bound = evaluation <= alphaOriginal ? 1 : evaluation >= betaOriginal ? -1 : 0;
     store(evaluation, bestMove, depth, bound);
-    return (((uint64_t) evaluation) << 32) | bestMove;
+    return (((int64_t) evaluation) << 32) | bestMove;
 }
 
 void display() {
@@ -2275,7 +2273,7 @@ int main() {
     }
     printf("Depth: ");
     scanf("%d", &maxDepth);
-    uint64_t lastCompleted = BASE_LEFT_BIT;
+    int64_t lastCompleted = BASE_LEFT_BIT;
     while (maxDepth > 100) {
         printf("Can't go beyond that. Depth: ");
         scanf("%d", &maxDepth);
