@@ -351,7 +351,7 @@ uint64_t fillWithRook(int square, uint64_t pieces) {
             currentY += rookDy[i];
         }
     }
-    return output;
+    return output & ~(1ULL << square);
 }
 uint64_t fillWithBishop(int square, uint64_t pieces) {
     uint64_t output = 1ULL << square;
@@ -366,7 +366,7 @@ uint64_t fillWithBishop(int square, uint64_t pieces) {
             currentY += bishopDy[i];
         }
     }
-    return output;
+    return output & ~(1ULL << square);
 }
 uint64_t buildCheckRay(int checkOrigin, int piece) {
     int king = TRAILING_ZEROS(pieceBoard[1 - position[0]]);
