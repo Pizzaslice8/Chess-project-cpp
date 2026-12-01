@@ -14,7 +14,6 @@
 #define COLOR(p) ((p) % 2 == 1)
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
-#define abs(x) (((x) >= 0) ? (x) : (-1 * (x)))
 #define TRAILING_ZEROS(x) (((x) == 0) ? (64) : (__builtin_ctzll(x)))
 #define POPCOUNT(x) (__builtin_popcountll(x))
 
