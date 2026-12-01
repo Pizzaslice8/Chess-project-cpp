@@ -9,13 +9,12 @@
 #include <inttypes.h>
 
 #define RIGHT_BITS_ONLY 0x7fffffffULL
-#define INT_MAX 0x7fffffff
 #define LEFT_BITS_ONLY 0xffffffff80000000ULL
 #define BASE_LEFT_BIT 0x80000000ULL
 #define COLOR(p) ((p) % 2 == 1)
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
-#define ABS(x) (((x) >= 0) ? (x) : (-1 * (x)))
+#define abs(x) (((x) >= 0) ? (x) : (-1 * (x)))
 #define TRAILING_ZEROS(x) (((x) == 0) ? (64) : (__builtin_ctzll(x)))
 #define POPCOUNT(x) (__builtin_popcountll(x))
 
@@ -527,6 +526,7 @@ int extractTranspositionData(uint32_t compressedData, int what) {
         case 2: return ((int) (compressedData >> 2)) & 15;
         case 3: return ((int) (compressedData & 3)) - 1;
     }
+    return 0;
 }
 void storeQuietMove(int move, int depth) {
     int moveStart = extractStart(move) - 1;
@@ -610,7 +610,6 @@ int currentCount() {
     while (whitePiecesClose != 0) {
         int squareid = TRAILING_ZEROS(whitePiecesClose);
         int newPiece = mailbox[squareid];
-        int worth = ABS(materialWorth[newPiece]);
         uint64_t thatPieceVision = getBitboard(squareid, pieceSquares, newPiece);
         while (thatPieceVision != 0) {
             int squareSeen = TRAILING_ZEROS(thatPieceVision);
@@ -811,8 +810,6 @@ void update(int square) {
     int piece = mailbox[square-1];
     if (piece == 0) return;
     int modifier = (piece % 2 == 1) ? 1 : -1;
-    int x = getX[square-1];
-    int y = getY[square-1];
     uint64_t controlledByEnemyPawns = (piece % 2 == 1) ? getCompositeBitboard(pieceBoard[11], 0ULL) : getCompositeBitboard(pieceBoard[10], 0ULL);
     uint64_t pieceVision = getBitboard(square-1, pieceSquares, piece);
     if ((pieceVision & (1ULL << 27)) != 0 && piece != 1 && piece != 2)
@@ -868,8 +865,9 @@ void update(int square) {
             }
             break;
         case 10:
-            int equivalentY = 9 - getY[square-1];
-            int equivalent = getX[square-1] + 8 * (equivalentY - 1);
+            int squareid = square - 1;
+            int equivalentY = 9 - getY[squareid];
+            int equivalent = getX[squareid] + 8 * (equivalentY - 1);
             pieceActivity[square-1] = modifier * knightBonus[equivalent-1];
             if (((1ULL << (square - 1)) & whiteHoleRef[(int)((pieceBoard[10] & 0xffff00ULL) >> 8)]) != 0) {
                 if (piecePresent(12, translateSquare[square-1][1])
@@ -882,72 +880,31 @@ void update(int square) {
             addition = getY[square-1] * getY[square-1];
             if (currentEndgamePercent > 0.9) {
                 //outside passed pawns are super valuable in the endgame
-                switch (getX[square-1]) {
-                    case 3:
-                    case 6:
-                        space[square-1] = round(addition / 12.0f);
-                        break;
-                    case 4:
-                    case 5:
-                        space[square-1] = round(addition / 7.0f);
-                        break;
-                    default:
-                        space[square-1] = round(addition / 4.0f);
-                        break;
-                }
+                if (getX[square-1] == 3 || getX[square-1] == 6) space[square-1] = round(addition / 12.0f);
+                else if (getX[square-1] == 4 || getX[square-1] == 5) space[square-1] = round(addition / 7.0f);
+                else space[square-1] = round(addition / 4.0f);
             } else {
                 //central space is more valuable in the middlegame
-                switch (getX[square-1]) {
-                    case 3:
-                    case 6:
-                        space[square-1] = round(addition / 4.0f);
-                        break;
-                    case 4:
-                    case 5:
-                        space[square-1] = round(addition / 7.0f);
-                        break;
-                    default:
-                        space[square-1] = round(addition / 12.0f);
-                        break;
-                }
+                if (getX[square-1] == 3 || getX[square-1] == 6) space[square-1] = round(addition / 4.0f);
+                else if (getX[square-1] == 4 || getX[square-1] == 5) space[square-1] = round(addition / 7.0f);
+                else space[square-1] = round(addition / 12.0f);
             }
             break;
         case 12:
             addition = -1 * (9 - getY[square-1]) * (9 - getY[square-1]);
             if (currentEndgamePercent > 0.9) {
                 //outside passed pawns are super valuable in the endgame
-                switch (getX[square-1]) {
-                    case 3:
-                    case 6:
-                        space[square-1] = round(addition / 12.0f);
-                        break;
-                    case 4:
-                    case 5:
-                        space[square-1] = round(addition / 7.0f);
-                        break;
-                    default:
-                        space[square-1] = round(addition / 4.0f);
-                        break;
-                }
+                if (getX[square-1] == 3 || getX[square-1] == 6) space[square-1] = round(addition / 12.0f);
+                else if (getX[square-1] == 4 || getX[square-1] == 5) space[square-1] = round(addition / 7.0f);
+                else space[square-1] = round(addition / 4.0f);
             } else {
                 //central space is more valuable in the middlegame
-                switch (getX[square-1]) {
-                    case 3:
-                    case 6:
-                        space[square-1] = round(addition / 4.0f);
-                        break;
-                    case 4:
-                    case 5:
-                        space[square-1] = round(addition / 7.0f);
-                        break;
-                    default:
-                        space[square-1] = round(addition / 12.0f);
-                        break;
-                }
+                if (getX[square-1] == 3 || getX[square-1] == 6) space[square-1] = round(addition / 4.0f);
+                else if (getX[square-1] == 4 || getX[square-1] == 5) space[square-1] = round(addition / 7.0f);
+                else space[square-1] = round(addition / 12.0f);
             }
             break;
-        default:
-            break;
+        default: break;
     }
 }
 void updateEvaluation(uint64_t squares) {
@@ -1118,8 +1075,6 @@ void makeMove(int move) {
     int epSquare = position[5];
     bool tacticalMove = isTacticalMove(move);
     bool pawnStructureChanged = piece == 11 || piece == 12 || captured == 11 || captured == 12;
-    int whiteKing = TRAILING_ZEROS(pieceBoard[0]);
-    int blackKing = TRAILING_ZEROS(pieceBoard[1]);
     if (position[5] != 0 && piece != 11 && piece != 12) {
         currentZobrist ^= zobrist[position[5]-1][12];
         position[5] = 0;
@@ -1254,8 +1209,8 @@ void makeMove(int move) {
             }
             if (start > 48 && start <= 56) {
                 //promotion
-                pieceBoard[10] ^= (1ULL << end-1);
-                pieceBoard[2] |= (1ULL << end-1);
+                pieceBoard[10] ^= (1ULL << (end - 1));
+                pieceBoard[2] |= (1ULL << (end - 1));
                 mailbox[end-1] = 3;
                 currentZobrist ^= zobrist[end-1][10];
                 currentZobrist ^= zobrist[end-1][2];
@@ -1284,8 +1239,8 @@ void makeMove(int move) {
             }
             if (start > 8 && start <= 16) {
                 //promotion
-                pieceBoard[11] ^= (1ULL << end-1);
-                pieceBoard[3] |= (1ULL << end-1);
+                pieceBoard[11] ^= (1ULL << (end - 1));
+                pieceBoard[3] |= (1ULL << (end - 1));
                 mailbox[end-1] = 4;
                 currentZobrist ^= zobrist[end-1][11];
                 currentZobrist ^= zobrist[end-1][3];
@@ -1420,9 +1375,7 @@ bool bcsBefore, bool bclBefore, int enPassantSquareBefore, int halfmoveBefore, u
         if (end == 59) changedSquares |= (1ULL << 56) | (1ULL << 59);
         if (end == 63) changedSquares |= (1ULL << 63) | (1ULL << 61);
     }
-    bool pawnStructureChanged = movedPiece == 11 || movedPiece == 12 || captured == 11 || captured == 12;
-    int whiteKing = TRAILING_ZEROS(pieceBoard[0]);
-    int blackKing = TRAILING_ZEROS(pieceBoard[1]);
+    changedSquares++; changedSquares--; //I hate having to do this
     position[0] = 1 - position[0];
     position[5] = enPassantSquareBefore;
     position[6] = halfmoveBefore;
@@ -1508,7 +1461,6 @@ uint64_t legalMoves(int square, uint64_t checkingPieces) {
         return basic & (~opposingAttackMap);
     }
     int origin = TRAILING_ZEROS(checkingPieces);
-    int checkingPiece = (checkStatus == 0) ? 0 : mailbox[origin];
     basic = legalMovesBasic(square);
     uint64_t out = basic & absolutePinRestrictions[square-1];
     if (checkStatus == 1) out &= buildCheckRay(origin + 1, mailbox[origin]);
@@ -1555,7 +1507,6 @@ int calculateScore(int move) {
     int end = extractEnd(move);
     int piece = mailbox[start-1];
     bool pieceColor = COLOR(piece);
-    int modifier = (pieceColor) ? 1 : -1;
     int pieceModifier = 10; //helps prioritize certain pieces over others
     switch (piece) {
         case 1: case 2: pieceModifier = 7; break;
@@ -1571,21 +1522,21 @@ int calculateScore(int move) {
         int difference = 0;
         if (capture) {
             //most valuable victim, least valuable attacker
-            int victimWorth = (captured == 0) ? 10 : ABS(materialWorth[captured]);
-            difference += (piece == 1 || piece == 2) ? 0 : 100 + victimWorth - ABS(materialWorth[piece]);
+            int victimWorth = (captured == 0) ? 10 : abs(materialWorth[captured]);
+            difference += (piece == 1 || piece == 2) ? 0 : 100 + victimWorth - abs(materialWorth[piece]);
         }
         if (promotion) {
             difference += 180;
         }
         //max of difference is 360, for "pawn takes queen promotes to queen"
-        return INT_MAX - 361 + difference;
+        return INT32_MAX - 361 + difference;
     }
     int neededIndex = ((start - 1) << 6) | (end - 1);
     //killer moves heuristic
-    if (killerMoves[neededIndex]) return INT_MAX - 362;
+    if (killerMoves[neededIndex]) return INT32_MAX - 362;
     //history heuristic
     int timesAppeared = history[neededIndex];
-    if (timesAppeared != 0) return (INT_MAX - 373) + timesAppeared;
+    if (timesAppeared != 0) return (INT32_MAX - 373) + timesAppeared;
     //quiet moves not principal or in killer moves or in history,
     //counting up from 0 as opposed to counting down from 2147483647
     int cumulative = 0;
@@ -1614,7 +1565,6 @@ int generateTacticalMoves() {
     uint64_t check = checkPieces();
     for (int i = 0; i < 64; i++) absolutePinRestrictions[i] = -1ULL;
     if (check == 0) {
-        int checkingPiece = (check == 0) ? 0 : mailbox[TRAILING_ZEROS(check)];
         uint64_t enemyPiecesCopy = enemyPieces;
         while (enemyPiecesCopy != 0) {
             int pieceSquare = TRAILING_ZEROS(enemyPiecesCopy);
@@ -1649,7 +1599,6 @@ int generateMoves() {
     uint64_t check = checkPieces();
     for (int i = 0; i < 64; i++) absolutePinRestrictions[i] = -1ULL;
     if (check == 0) {
-        int checkingPiece = (check == 0) ? 0 : mailbox[TRAILING_ZEROS(check)];
         uint64_t enemyPiecesCopy = enemyPieces;
         while (enemyPiecesCopy != 0) {
             int pieceSquare = TRAILING_ZEROS(enemyPiecesCopy);
@@ -1677,7 +1626,6 @@ int generateMoves() {
     return quantity;
 }
 void sortMoves(int quantity) {
-    float tacticalModifier = MIN(activePieces(), 4) / 4.0f;
     int t = getTranspositionIndex();
     int hashedMove = (t == -1) ? 0 : extractTranspositionData(dataStorage[t], 1);
     for (int j = 0; j < quantity; j++) {
@@ -1710,8 +1658,8 @@ void sortTacticalMoves(int quantity) {
         int end = extractEnd(move);
         int piece = mailbox[start-1];
         int captured = mailbox[end-1];
-        int materialGain = (captured == 0) ? 0 : ABS(materialWorth[captured]);
-        materialGain -= (piece == 1 || piece == 2) ? 180 : ABS(materialWorth[piece]);
+        int materialGain = (captured == 0) ? 0 : abs(materialWorth[captured]);
+        materialGain -= (piece == 1 || piece == 2) ? 180 : abs(materialWorth[piece]);
         if ((piece == 11 && end >= 57) || (piece == 12 && end <= 8)) materialGain += 80;
         materialGain += 180;
         tacticalMovesWithScores[i] = (((uint64_t) (~materialGain)) << 32) | (move & 0xffffffffL);
@@ -1825,8 +1773,8 @@ int evalQ(int alpha, int beta, int depth) {
             int movedPiece = mailbox[extractStart(move) - 1];
             int captured = mailbox[extractEnd(move) - 1];
             if (maximizing
-            ? (best + ABS(materialWorth[captured]) + 10 < alpha)
-            : (best - ABS(materialWorth[captured]) - 10 > beta)) continue;
+            ? (best + abs(materialWorth[captured]) + 10 < alpha)
+            : (best - abs(materialWorth[captured]) - 10 > beta)) continue;
             bool wcsBefore = position[1] == 1;
             bool wclBefore = position[2] == 1;
             bool bcsBefore = position[3] == 1;
@@ -2013,7 +1961,7 @@ void displayStats() {
         rookCount += rooksSeventh[s];
         outpostsCount += outposts[s];
     }
-    printf("Current zobrist hash: %llu\n", currentZobrist);
+    printf("Current zobrist hash: %" PRIu64 "\n", currentZobrist);
     if (inCheck()) printf("In check? yes\nLegal moves: ");
     else printf("In check? no\nLegal moves: ");
     int quantity = generateMoves();
@@ -2117,7 +2065,7 @@ int main() {
             int y2 = getY[j];
             float hypotenuse = (float) hypot(x2 - x1, y2 - y1);
             for (int k = 0; k < 13; k++)
-            safetyMultipliers[i][j][k] = (i == j || hypotenuse > 3) ? 0.0f : ABS(materialWorth[k]) * 0.1f / hypotenuse;
+            safetyMultipliers[i][j][k] = (i == j || hypotenuse > 3) ? 0.0f : abs(materialWorth[k]) * 0.1f / hypotenuse;
         }
         translateSquare[i][0] = translate(i+1, 1, 0);
         translateSquare[i][1] = translate(i+1, 1, 1);
@@ -2355,7 +2303,7 @@ int main() {
             int raw = (int)(lastCompleted >> 32);
             float rawEval = raw;
             float evaluation = rawEval / 10.0f; // convert decipawns (1/10 pawn) to pawns
-            if (evaluation == 819.1 || evaluation == -819.2) {
+            if (evaluation > 800 || evaluation < -800) {
                 printf("%c[33m", escape);
                 printf("Evaluation: %f", evaluation);
                 printf("%c[0m", escape);
