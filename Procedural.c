@@ -298,7 +298,7 @@ int compareLongs(const void *a, const void *b) {
 }
 uint64_t getNanos(void) {
     struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
+    clock_gettime(CLOCK_REALTIME, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 uint64_t relevantRookMask(int square) {
