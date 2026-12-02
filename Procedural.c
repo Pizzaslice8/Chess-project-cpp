@@ -19,6 +19,12 @@
 
 const char escape = 27;
 
+typedef enum {
+    PV,
+    CUT,
+    ALL
+} NodeType;
+
 uint64_t empty, whiteToMove, blackToMove, zobristWCS, zobristWCL, zobristBCS, zobristBCL, nodes = 0ULL;
 uint64_t zobrist[64][13];
 
@@ -1784,7 +1790,12 @@ int evalQ(int alpha, int beta, int depth) {
     }
     return best;
 }
-int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
+NodeType nodeSequence(NodeType nodeType) {
+    if (nodeType == CUT) return ALL;
+    if (nodeType == ALL) return CUT;
+    return PV;
+}
+int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult, NodeType nodeType) {
     if (depth == maxDepth) {
         for (int i = 0; i < 4096; i++) killerMoves[i] = false;
     }
@@ -1795,7 +1806,7 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
         //in case previousResult[0] is less than 50 away from -8192
         int higher = (evalOnly < 8191) ? evalOnly + 50 : 8191;
         //in case previousResult[0] is less than 50 away from 8191
-        int64_t shallowSearch = evalDepth(depth, lower, higher, BASE_LEFT_BIT);
+        int64_t shallowSearch = evalDepth(depth, lower, higher, BASE_LEFT_BIT, nodeType);
         if ((shallowSearch >> 32) < higher && (shallowSearch >> 32) > lower) return shallowSearch;
     }
     int alphaOriginal = alpha;
@@ -1824,10 +1835,11 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
     }
     nodes++;
     bool maximizing = position[0] == 1;
-    //null move pruning
-    bool hasNullMoveBound = maximizing ? beta < 8191 : alpha > -8192;
-    if (depth > 2 && hasNullMoveBound && !pawnEndgame()
-    && !inCheck() && depth < maxDepth && activePieces() > 2) { //don't want to do this at the root node
+    bool alphaBetaReduced = maximizing ? beta < 8191 : alpha > -8192;
+    bool checked = inCheck();
+    if (depth > 2 && alphaBetaReduced && !pawnEndgame()
+    && !checked && depth < maxDepth && activePieces() > 2) { //don't want to do this at the root node
+        //null move pruning, pass the move and if the position is stil really good, return beta
         int64_t evalPass;
         int enPassantSquare = position[5];
         position[0] = 1 - position[0]; //make a null move
@@ -1837,8 +1849,8 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
         if (enPassantSquare != 0) currentZobrist ^= zobrist[enPassantSquare-1][12];
         int nullDepth = depth - 3;
         evalPass = maximizing
-        ? evalDepth(nullDepth, beta - 1, beta, BASE_LEFT_BIT)
-        : evalDepth(nullDepth, alpha, alpha + 1, BASE_LEFT_BIT);
+        ? evalDepth(nullDepth, beta - 1, beta, BASE_LEFT_BIT, CUT)
+        : evalDepth(nullDepth, alpha, alpha + 1, BASE_LEFT_BIT, CUT);
         position[0] = 1 - position[0]; //restore original position
         position[5] = enPassantSquare;
         currentZobrist ^= whiteToMove;
@@ -1848,16 +1860,36 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
             return ((int64_t)(maximizing ? beta : alpha)) << 32;
         }
     }
+    if ((depth == 2 || depth == 3) && alphaBetaReduced && !checked && nodeType != PV && depth < maxDepth) {
+        //reverse futility pruning, return beta if static evaluation is so much higher than beta
+        int staticEval = currentCount();
+        if (maximizing) {
+            if (staticEval - 10 > beta) return ((int64_t) beta) << 32;
+        } else {
+            if (staticEval + 10 < alpha) return ((int64_t) alpha) << 32;
+        }
+    }
     if (depth == 0) return ((int64_t)evalQ(alpha, beta, 0)) << 32;
+    //razoring, drop to quiescence search if static evaluation is so much lower than alpha
+    if (depth == 1 && alphaBetaReduced && !checked && nodeType == ALL && depth < maxDepth) {
+        int staticEval = currentCount();
+        if (maximizing) {
+            if (staticEval + 10 < alpha) return ((int64_t)evalQ(alpha, beta, 0)) << 32;
+        } else {
+            if (staticEval - 10 > beta) return ((int64_t)evalQ(alpha, beta, 0)) << 32;
+        }
+    }
     int quantity = generateMoves();
     if (quantity == 0) {
-        if (inCheck()) return (position[0] == 1) ? (-4000LL << 32) : (4000LL << 32);
+        if (checked) return (position[0] == 1) ? (-4000LL << 32) : (4000LL << 32);
         return 0;
     }
     sortMoves(quantity);
     memmove(movesStorage[depth - 1], legalMoveList, quantity * sizeof(int));
     int evaluation = maximizing ? -8192 : 8191;
     int bestMove = 0;
+    bool zeroWindow = beta - alpha == 1;
+    int crushingMoves = 0;
     for (int i = 0; i < quantity; i++) {
         if (movesStorage[depth - 1][i] == 0) break;
         int move = movesStorage[depth - 1][i];
@@ -1871,23 +1903,89 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult) {
         int halfmoveBefore = position[6];
         uint64_t zobristBefore = currentZobrist;
         makeMove(move);
-        int potential;
-        //principal variation search
-        //late move reductions, search the first move fully, then search subsequent moves with zero window and do a full search if it performs well
-        if (i == 0) {
-            potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32);
-        } else {
-            if (!isTacticalMove(move) && !inCheck() && (depth == 2 || depth == 3)) {
-                int trial = (int)(evalDepth(depth - 2, alpha, beta, BASE_LEFT_BIT) >> 32);
-                if (maximizing ? trial <= alpha : trial >= beta) potential = trial;
-                else potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32);
+        int staticEval = currentCount();
+        //futility pruning, prune if static evaluation is so much lower than alpha
+        if (depth == 1 && alphaBetaReduced && !checked && nodeType == ALL && depth < maxDepth) {
+            if (maximizing) {
+                if (staticEval + 10 < alpha) {
+                    undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+                    bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+                    continue;
+                }
             } else {
+                if (staticEval - 10 > beta) {
+                    undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+                    bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+                    continue;
+                }
+            }
+        }
+        //extended futility pruning, prune if static evaluation is a ton less than alpha
+        if (depth == 2 && alphaBetaReduced && !checked && nodeType == ALL && depth < maxDepth) {
+            if (maximizing) {
+                if (staticEval + 20 < alpha) {
+                    undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+                    bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+                    continue;
+                }
+            } else {
+                if (staticEval - 20 > beta) {
+                    undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+                    bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+                    continue;
+                }
+            }
+        }
+        //multi-cut, search the first 5 moves at super shallow depth, if 2 or more beat beta, return beta
+        if (zeroWindow && i < 5 && depth > 3) {
+            int shallow = (int)(evalDepth(depth - 3, alpha, beta, BASE_LEFT_BIT, CUT) >> 32);
+            if (nodeType != PV) {
                 if (maximizing) {
-                    int trial = (int)(evalDepth(depth - 1, alpha, alpha + 1, BASE_LEFT_BIT) >> 32);
-                    potential = (trial > alpha) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32) : trial;
+                    if (shallow > beta) {
+                        if (++crushingMoves == 2) {
+                            undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+                            bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+                            return ((int64_t) beta) << 32;
+                        }
+                    }
                 } else {
-                    int trial = (int)(evalDepth(depth - 1, beta - 1, beta, BASE_LEFT_BIT) >> 32);
-                    potential = (trial < beta) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT) >> 32) : trial;
+                    if (shallow < alpha) {
+                        if (++crushingMoves == 2) {
+                            undoMove(move, movedPiece, captured, wcsBefore, wclBefore, bcsBefore,
+                            bclBefore, enPassantSquareBefore, halfmoveBefore, zobristBefore);
+                            return ((int64_t) alpha) << 32;
+                        }
+                    }
+                }
+            }
+        }
+        int potential;
+        //principal variation search, search the first move fully, then search subsequent moves with zero window and do a full search if it performs well
+        if (i == 0) {
+            potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, nodeSequence(nodeType)) >> 32);
+        } else {
+            if (!isTacticalMove(move) && !checked && (depth == 2 || depth == 3)) {
+                //late move reductions, near leaf nodes, search at depth - 2 first, and if it performs well search at depth - 1
+                if (maximizing) {
+                    int trial = (int)(evalDepth(depth - 2, alpha, alpha + 1, BASE_LEFT_BIT, CUT) >> 32);
+                    potential = (trial > alpha) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, PV) >> 32) : trial;
+                } else {
+                    int trial = (int)(evalDepth(depth - 2, beta - 1, beta, BASE_LEFT_BIT, CUT) >> 32);
+                    potential = (trial < beta) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, PV) >> 32) : trial;
+                }
+            } else {
+                if (zeroWindow) {
+                    // alpha + 1 = beta, so second search does the exact same thing
+                    if (maximizing) potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, CUT) >> 32);
+                    else potential = (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, CUT) >> 32);
+                } else {
+                    if (maximizing) {
+                        int trial = (int)(evalDepth(depth - 1, alpha, alpha + 1, BASE_LEFT_BIT, CUT) >> 32);
+                        potential = (trial > alpha) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, PV) >> 32) : trial;
+                    } else {
+                        int trial = (int)(evalDepth(depth - 1, beta - 1, beta, BASE_LEFT_BIT, CUT) >> 32);
+                        potential = (trial < beta) ? (int)(evalDepth(depth - 1, alpha, beta, BASE_LEFT_BIT, PV) >> 32) : trial;
+                    }
                 }
             }
         }
@@ -2283,7 +2381,7 @@ int main() {
             printf("Calculating...\n");
             uint64_t start = getNanos();
             nodes = 0ULL;
-            lastCompleted = evalDepth(j, -8192, 8191, lastCompleted);
+            lastCompleted = evalDepth(j, -8192, 8191, lastCompleted, PV);
             float timeTaken = (getNanos() - start) / 1000000000.0f;
             int raw = (int)(lastCompleted >> 32);
             float rawEval = raw;
