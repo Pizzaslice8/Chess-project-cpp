@@ -1655,7 +1655,7 @@ void sortTacticalMoves(int quantity) {
         materialGain += 180;
         tacticalMovesWithScores[i] = (((int64_t) (~materialGain)) << 32) | (move & 0xffffffffL);
     }
-    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(int64_t), compareLongs);
+    if (quantity > 5) qsort(tacticalMovesWithScores, quantity, sizeof(int64_t), compareLongs);
     else {
         for (int i = 1; i < quantity; i++) {
             int64_t value = tacticalMovesWithScores[i];
