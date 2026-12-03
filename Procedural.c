@@ -541,7 +541,7 @@ void storeQuietMove(int move, int depth) {
     history[requiredIndex] = MIN(history[requiredIndex] + 1, 500); //store history
 }
 void store(int evaluation, int bestMove, int depth, int bound) {
-    int index = (int)(currentZobrist & (length - 1));
+    int index = (int)(currentZobrist & 8388607);
     int depthNow = extractTranspositionData(dataStorage[index], 2);
     if (depth >= depthNow) {
         zobristStorage[index] = currentZobrist;
