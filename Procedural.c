@@ -1868,9 +1868,9 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult, NodeTy
             return ((int64_t)(maximizing ? beta : alpha)) << 32;
         }
     }
+    int staticEval = currentCount();
     if ((depth == 2 || depth == 3) && alphaBetaReduced && !checked && nodeType != PV && depth < maxDepth) {
         //reverse futility pruning, return beta if static evaluation is so much higher than beta
-        int staticEval = currentCount();
         if (maximizing) {
             if (staticEval - 10 > beta) return ((int64_t) beta) << 32;
         } else {
@@ -1880,7 +1880,6 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult, NodeTy
     if (depth == 0) return ((int64_t)evalQ(alpha, beta, 0)) << 32;
     //razoring, drop to quiescence search if static evaluation is so much lower than alpha
     if (depth == 1 && alphaBetaReduced && !checked && nodeType == ALL && depth < maxDepth) {
-        int staticEval = currentCount();
         if (maximizing) {
             if (staticEval + 10 < alpha) return ((int64_t)evalQ(alpha, beta, 0)) << 32;
         } else {
@@ -1911,7 +1910,7 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult, NodeTy
         int halfmoveBefore = position[6];
         uint64_t zobristBefore = currentZobrist;
         makeMove(move);
-        int staticEval = currentCount();
+        staticEval = currentCount();
         //futility pruning, prune if static evaluation is so much lower than alpha
         if (depth == 1 && alphaBetaReduced && !checked && nodeType == ALL && depth < maxDepth) {
             if (maximizing) {
