@@ -1630,19 +1630,8 @@ void sortMoves(int quantity) {
         int score = calculateScore(legalMoveList[j]);
         movesWithScores[j] = (((int64_t) (~score)) << 32) | (legalMoveList[j] & 0xffffffffLL);
     }
-    //Insertion sort is only faster for small lists
-    if (quantity > 5) qsort(movesWithScores, quantity, sizeof(int64_t), compareLongs);
-    else {
-        for (int i = 1; i < quantity; i++) {
-            int64_t value = movesWithScores[i];
-            int j = i;
-            while (j > 0 && movesWithScores[j-1] > value) {
-                movesWithScores[j] = movesWithScores[j-1];
-                j--;
-            }
-            movesWithScores[j] = value;
-        }
-    }
+    //Insertion sort is not faster than qsort, I tried
+    qsort(movesWithScores, quantity, sizeof(int64_t), compareLongs);
     for (int j = 0; j < quantity; j++) legalMoveList[j] = (int) movesWithScores[j];
 }
 void sortTacticalMoves(int quantity) {
@@ -1658,18 +1647,7 @@ void sortTacticalMoves(int quantity) {
         materialGain += 180;
         tacticalMovesWithScores[i] = (((int64_t) (~materialGain)) << 32) | (move & 0xffffffffL);
     }
-    if (quantity > 5) qsort(tacticalMovesWithScores, quantity, sizeof(int64_t), compareLongs);
-    else {
-        for (int i = 1; i < quantity; i++) {
-            int64_t value = tacticalMovesWithScores[i];
-            int j = i;
-            while (j > 0 && tacticalMovesWithScores[j-1] > value) {
-                tacticalMovesWithScores[j] = tacticalMovesWithScores[j-1];
-                j--;
-            }
-            tacticalMovesWithScores[j] = value;
-        }
-    }
+    qsort(tacticalMovesWithScores, quantity, sizeof(int64_t), compareLongs);
     for (int i = 0; i < quantity; i++) tacticalMoves[i] = (int) tacticalMovesWithScores[i];
 }
 bool sufficientMaterial() {
