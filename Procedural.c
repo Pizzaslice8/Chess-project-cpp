@@ -24,6 +24,12 @@ typedef enum {
     CUT,
     ALL
 } NodeType;
+typedef enum {
+    BLOCKED,
+    PASSED,
+    CANDIDATE,
+    HELPER
+} PasserType;
 
 uint64_t empty, whiteToMove, blackToMove, zobristWCS, zobristWCL, zobristBCS, zobristBCL, nodes = 0ULL;
 uint64_t zobrist[64][13];
@@ -37,8 +43,6 @@ int tacticalMoves[218];
 int64_t movesWithScores[218];
 int64_t tacticalMovesWithScores[218];
 uint64_t absolutePinRestrictions[64];
-bool whitePawnFiles[8];
-bool blackPawnFiles[8];
 
 //references
 
@@ -63,7 +67,8 @@ int getY[] = {
     8, 8, 8, 8, 8, 8, 8, 8
 };
 int materialWorth[] = {0, 0, 0, 90, -90, 50, -50, 30, -30, 30, -30, 10, -10};
-uint64_t passedPawnRef[65536][6];
+uint64_t whitePassedPawnChecks[64];
+uint64_t blackPassedPawnChecks[64];
 int quadrant[] = {
     3, 3, 3, 3, 4, 4, 4, 4,
     3, 3, 3, 3, 4, 4, 4, 4,
@@ -162,6 +167,7 @@ int space[64];
 int rooksSeventh[64];
 int outposts[64];
 int undoStack[102][7][64];
+uint64_t undoStackActivePieces[102];
 int undoDeep = 0;
 
 //misc.
@@ -172,7 +178,9 @@ uint64_t blackPieceSquares = 0ULL;
 uint64_t friendlyPieceSquares = 0ULL;
 uint64_t enemyPieceSquares = 0ULL;
 uint64_t opposingAttackMap = 0ULL;
+float passedPawnsCurrentScore = 0.0f;
 float currentEndgamePercent = 0.0f;
+uint64_t currentActivePieces = 0ULL;
 
 //non-magic bitboards
 
@@ -582,14 +590,6 @@ int activePieces() {
     }
     return reallyActive;
 }
-int getPawnBits() {
-    int output = 0;
-    for (int i = 0; i < 8; i++) {
-        if (whitePawnFiles[i]) output |= (1 << i);
-        if (blackPawnFiles[i]) output |= (1 << (i + 8));
-    }
-    return output;
-}
 int currentCount() {
     for (int i = 0; i < 64; i++) kingSafety[i] = 0;
     int whiteKingSquare = TRAILING_ZEROS(pieceBoard[0]);
@@ -632,7 +632,7 @@ int currentCount() {
     int outputTactical = 0;
     int outputNontactical = 0;
     int materialDifferential = 0;
-    float activePiecesModifier = MIN(activePieces(), 4) / 4.0f;
+    float activePiecesModifier = MIN(POPCOUNT(currentActivePieces), 4) / 4.0f;
     for (int i = 0; i < 64; i++) {
         outputTactical += pieceActivity[i] + centralControl[i]
         + kingSafety[i] + rooksSeventh[i] + (space[i] + outposts[i]) / 3;
@@ -654,47 +654,6 @@ int currentCount() {
     }
     float subtotal = activePiecesModifier * tacticalOutput
     + (1 - activePiecesModifier) * nontacticalOutput+ materialDifferential * materialModifier;
-    for (int i = 0; i < 8; i++) {
-        whitePawnFiles[i] = (pieceBoard[10] & fileref[i]) != 0;
-        blackPawnFiles[i] = (pieceBoard[11] & fileref[i]) != 0;
-    }
-    int p = getPawnBits();
-    uint64_t whitePassers = pieceBoard[10] & passedPawnRef[p][0];
-    uint64_t blackPassers = pieceBoard[11] & passedPawnRef[p][1];
-    uint64_t whiteCandidates = pieceBoard[10] & passedPawnRef[p][2];
-    uint64_t blackCandidates = pieceBoard[11] & passedPawnRef[p][3];
-    uint64_t whiteHelpers = pieceBoard[10] & passedPawnRef[p][4];
-    uint64_t blackHelpers = pieceBoard[11] & passedPawnRef[p][5];
-    while (whitePassers != 0) {
-        int square = TRAILING_ZEROS(whitePassers) + 1;
-        subtotal += 0.5 * getY[square-1] * getY[square-1] * currentEndgamePercent;
-        whitePassers &= (whitePassers - 1);
-    }
-    while (whiteCandidates != 0) {
-        int square = TRAILING_ZEROS(whiteCandidates) + 1;
-        subtotal += 0.3 * getY[square-1] * getY[square-1] * currentEndgamePercent;
-        whiteCandidates &= (whiteCandidates - 1);
-    }
-    while (whiteHelpers != 0) {
-        int square = TRAILING_ZEROS(whiteHelpers) + 1;
-        subtotal += 0.2 * getY[square-1] * getY[square-1] * currentEndgamePercent;
-        whiteHelpers &= (whiteHelpers - 1);
-    }
-    while (blackPassers != 0) {
-        int square = TRAILING_ZEROS(blackPassers) + 1;
-        subtotal -= 0.5 * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
-        blackPassers &= (blackPassers - 1);
-    }
-    while (blackCandidates != 0) {
-        int square = TRAILING_ZEROS(blackCandidates) + 1;
-        subtotal -= 0.3 * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
-        blackCandidates &= (blackCandidates - 1);
-    }
-    while (blackHelpers != 0) {
-        int square = TRAILING_ZEROS(blackHelpers) + 1;
-        subtotal -= 0.2 * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
-        blackHelpers &= (blackHelpers - 1);
-    }
     /* Pawn structure considerations:
     - central isolated pawn: penalty 0.2, if the square in front is occupied by a knight, penalty 0.5
     - doubled pawns: penalty 0.3
@@ -732,7 +691,7 @@ int currentCount() {
     }
     if ((pieceBoard[10] & (1ULL << 27)) != 0 && (pieceBoard[10] & (1ULL << 28)) != 0) subtotal += 6;
     if ((pieceBoard[11] & (1ULL << 35)) != 0 && (pieceBoard[11] & (1ULL << 36)) != 0) subtotal -= 6;
-    return round(subtotal);
+    return round(subtotal + passedPawnsCurrentScore);
 }
 uint64_t getWhiteHoles(uint64_t whitePawns) {
     //en passant doesn't affect holes
@@ -913,6 +872,9 @@ void update(int square) {
             break;
         default: break;
     }
+    if ((piece % 2 == 1) ? (pieceActivity[square-1] >= 8) : (pieceActivity[square-1] <= -8))
+    currentActivePieces |= 1ULL << (square - 1);
+    else currentActivePieces &= ~(1ULL << (square - 1));
 }
 void updateEvaluation(uint64_t squares) {
     while (squares != 0) {
@@ -926,6 +888,99 @@ void updateEndgamePercent() {
     endgameScore += POPCOUNT(pieceBoard[4] | pieceBoard[5]) * 200; //rooks
     endgameScore += POPCOUNT(pieceBoard[6] | pieceBoard[7] | pieceBoard[8] | pieceBoard[9]) * 50; //bishops and knights
     currentEndgamePercent = 1.0f - MIN(1000.0f, endgameScore) / 1000.0f;
+}
+PasserType pawnPassed(int square, bool original) {
+    if (COLOR(mailbox[square-1])) {
+        uint64_t blockers = pieceBoard[11] & whitePassedPawnChecks[square-1];
+        if (blockers == 0) return PASSED;
+        uint64_t helpers = 0L;
+        if (getX[square-1] != 1) helpers |= pieceBoard[10] & fileref[getX[square-1]-2];
+        if (getX[square-1] != 8) helpers |= pieceBoard[10] & fileref[getX[square-1]];
+        bool blockedDirectly = false;
+        if (POPCOUNT(helpers) > POPCOUNT(blockers)) {
+            while (blockers != 0) {
+                int blockerSquare = TRAILING_ZEROS(blockers) + 1;
+                if (getX[blockerSquare-1] == getX[square-1]) {
+                    blockedDirectly = true;
+                    break;
+                }
+                blockers &= (blockers - 1);
+            }
+            return CANDIDATE;
+        }
+        if (original) {
+            if (getX[square-1] != 1) {
+                uint64_t left = pieceBoard[10] & fileref[getX[square-1]-2];
+                while (left != 0) {
+                    PasserType leftType = pawnPassed(TRAILING_ZEROS(left) + 1, false);
+                    if (leftType == PASSED || leftType == CANDIDATE) return HELPER;
+                    left &= (left - 1);
+                }
+            }
+            if (getX[square-1] != 8) {
+                uint64_t right = pieceBoard[10] & fileref[getX[square-1]];
+                while (right != 0) {
+                    PasserType rightType = pawnPassed(TRAILING_ZEROS(right) + 1, false);
+                    if (rightType == PASSED || rightType == CANDIDATE) return HELPER;
+                    right &= (right - 1);
+                }
+            }
+        }
+    } else {
+        uint64_t blockers = pieceBoard[10] & blackPassedPawnChecks[square-1];
+        if (blockers == 0) return PASSED;
+        uint64_t helpers = 0L;
+        if (getX[square-1] != 1) helpers |= pieceBoard[11] & fileref[getX[square-1]-2];
+        if (getX[square-1] != 8) helpers |= pieceBoard[11] & fileref[getX[square-1]];
+        bool blockedDirectly = false;
+        if (POPCOUNT(helpers) > POPCOUNT(blockers)) {
+            while (blockers != 0) {
+                int blockerSquare = TRAILING_ZEROS(blockers) + 1;
+                if (getX[blockerSquare-1] == getX[square-1]) break;
+                blockers &= (blockers - 1);
+            }
+            return CANDIDATE;
+        }
+        if (original) {
+            if (getX[square-1] != 1) {
+                uint64_t left = pieceBoard[11] & fileref[getX[square-1]-2];
+                while (left != 0) {
+                    PasserType leftType = pawnPassed(TRAILING_ZEROS(left) + 1, false);
+                    if (leftType == PASSED || leftType == CANDIDATE) return HELPER;
+                    left &= (left - 1);
+                }
+            }
+            if (getX[square-1] != 8) {
+                uint64_t right = pieceBoard[11] & fileref[getX[square-1]];
+                while (right != 0) {
+                    PasserType rightType = pawnPassed(TRAILING_ZEROS(right) + 1, false);
+                    if (rightType == PASSED || rightType == CANDIDATE) return HELPER;
+                    right &= (right - 1);
+                }
+            }
+        }
+    }
+    return BLOCKED;
+}
+void updatePassedPawns() {
+    passedPawnsCurrentScore = 0.0f;
+    uint64_t whitePawns = pieceBoard[10], blackPawns = pieceBoard[11];
+    while (whitePawns != 0) {
+        int square = TRAILING_ZEROS(whitePawns) + 1;
+        PasserType type = pawnPassed(square, true);
+        if (type == PASSED) passedPawnsCurrentScore += 0.5f * getY[square-1] * getY[square-1] * currentEndgamePercent;
+        if (type == CANDIDATE) passedPawnsCurrentScore += 0.3f * getY[square-1] * getY[square-1] * currentEndgamePercent;
+        if (type == HELPER) passedPawnsCurrentScore += 0.2f * getY[square-1] * getY[square-1] * currentEndgamePercent;
+        whitePawns &= (whitePawns - 1);
+    }
+    while (blackPawns != 0) {
+        int square = TRAILING_ZEROS(blackPawns) + 1;
+        PasserType type = pawnPassed(square, true);
+        if (type == PASSED) passedPawnsCurrentScore -= 0.5f * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
+        if (type == CANDIDATE) passedPawnsCurrentScore -= 0.3f * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
+        if (type == HELPER) passedPawnsCurrentScore -= 0.2f * (9 - getY[square-1]) * (9 - getY[square-1]) * currentEndgamePercent;
+        blackPawns &= (blackPawns - 1);
+    }
 }
 uint64_t occupiedSquares(bool color) {
     return (color ? (
@@ -1074,6 +1129,7 @@ void makeMove(int move) {
     memmove(undoStack[undoDeep][4], space, 64 * sizeof(int));
     memmove(undoStack[undoDeep][5], rooksSeventh, 64 * sizeof(int));
     memmove(undoStack[undoDeep][6], outposts, 64 * sizeof(int));
+    undoStackActivePieces[undoDeep] = currentActivePieces;
     undoDeep++;
     int start = extractStart(move);
     int end = extractEnd(move);
@@ -1354,6 +1410,10 @@ void makeMove(int move) {
         updateEvaluation(pieceBoard[10] | pieceBoard[11]);
         updateEndgamePercent();
     }
+    if (pawnStructureChanged) {
+        updateEvaluation(pieceBoard[10] | pieceBoard[11]);
+        updatePassedPawns();
+    }
 }
 void undoMove(int move, int movedPiece, int captured, bool wcsBefore, bool wclBefore,
 bool bcsBefore, bool bclBefore, int enPassantSquareBefore, int halfmoveBefore, uint64_t zobristBefore) {
@@ -1365,11 +1425,14 @@ bool bcsBefore, bool bclBefore, int enPassantSquareBefore, int halfmoveBefore, u
     memmove(space, undoStack[undoDeep][4], 64 * sizeof(int));
     memmove(rooksSeventh, undoStack[undoDeep][5], 64 * sizeof(int));
     memmove(outposts, undoStack[undoDeep][6], 64 * sizeof(int));
+    currentActivePieces = undoStackActivePieces[undoDeep];
     int start = extractStart(move);
     int end = extractEnd(move);
     int pieceAfter = mailbox[end-1];
     bool enPassantCapture = end == enPassantSquareBefore && (movedPiece == 11 || movedPiece == 12);
-    bool tacticalMove = captured != 0 || enPassantCapture;
+    bool promotion = (movedPiece == 11 && end >= 57) || (movedPiece == 12 && end <= 8);
+    bool tacticalMove = captured != 0 || enPassantCapture || promotion;
+    bool pawnStructureChanged = movedPiece == 11 || movedPiece == 12 || captured == 11 || captured == 12;
     position[0] = 1 - position[0];
     position[5] = enPassantSquareBefore;
     position[6] = halfmoveBefore;
@@ -1436,7 +1499,12 @@ bool bcsBefore, bool bclBefore, int enPassantSquareBefore, int halfmoveBefore, u
     enemyPieceSquares = occupiedSquares(position[0] == 0);
     pieceSquares = whitePieceSquares | blackPieceSquares;
     currentZobrist = zobristBefore;
-    if (tacticalMove) updateEndgamePercent();
+    if (tacticalMove) {
+        updateEndgamePercent();
+    }
+    if (pawnStructureChanged) {
+        updatePassedPawns();
+    }
 }
 uint64_t legalMoves(int square, uint64_t checkingPieces) {
     int piece = mailbox[square-1];
@@ -1824,7 +1892,7 @@ int64_t evalDepth(int depth, int alpha, int beta, int64_t previousResult, NodeTy
     bool alphaBetaReduced = maximizing ? beta < 8191 : alpha > -8192;
     bool checked = inCheck();
     if (depth > 2 && alphaBetaReduced && !pawnEndgame()
-    && !checked && depth < maxDepth && activePieces() > 2) { //don't want to do this at the root node
+    && !checked && depth < maxDepth && POPCOUNT(currentActivePieces) > 2) { //don't want to do this at the root node
         //null move pruning, pass the move and if the position is stil really good, return beta
         int64_t evalPass;
         int enPassantSquare = position[5];
@@ -2062,7 +2130,7 @@ void displayStats() {
     printf("Space differential: %d\n", spaceCount);
     printf("Advanced rook differential: %d\n", rookCount);
     printf("Outposts: %d\n", outpostsCount);
-    int active = activePieces();
+    int active = POPCOUNT(currentActivePieces);
     printf("Number of really active pieces: %d\n", active);
     printf("Endgame multiplier: %f\n", currentEndgamePercent);
     float staticEval = currentCount() / 10.0f;
@@ -2153,10 +2221,6 @@ int main() {
     zobristBCS = randomLong();
     zobristBCL = randomLong();
     currentZobrist = empty;
-    for (int i = 0; i < 8; i++) {
-        whitePawnFiles[i] = (pieceBoard[10] & fileref[i]) != 0;
-        blackPawnFiles[i] = (pieceBoard[11] & fileref[i]) != 0;
-    }
     uint64_t whiteMask, blackMask;
     for (int i = 0; i < 65536; i++) {
         whiteMask = ((uint64_t) (i)) << 8;
@@ -2164,62 +2228,49 @@ int main() {
         whiteHoleRef[i] = getWhiteHoles(whiteMask);
         blackHoleRef[i] = getBlackHoles(blackMask);
     }
-    for (int i = 0; i < 256; i++) {
-        for (int j = 0; j < 256; j++) {
-            int index = i * 256 + j;
-            for (int k = 0; k < 8; k++) {
-                whitePawnFiles[k] = false;
-                blackPawnFiles[k] = false;
+    for (int i = 0; i < 64; i++) {
+        if (getX[i] == 1) {
+            int currentY = getY[i];
+            while (currentY < 8) {
+                int currentSquareId = ((++currentY) - 1) * 8;
+                whitePassedPawnChecks[i] |= (1L << currentSquareId);
+                whitePassedPawnChecks[i] |= (1L << (currentSquareId + 1));
             }
-            uint64_t whitePawnBits = j;
-            uint64_t blackPawnBits = i;
-            while (whitePawnBits != 0) {
-                whitePawnFiles[TRAILING_ZEROS(whitePawnBits)] = true;
-                whitePawnBits &= (whitePawnBits - 1);
+            currentY = getY[i];
+            while (currentY > 1) {
+                int currentSquareId = ((--currentY) - 1) * 8;
+                blackPassedPawnChecks[i] |= (1L << currentSquareId);
+                blackPassedPawnChecks[i] |= (1L << (currentSquareId + 1));
             }
-            while (blackPawnBits != 0) {
-                blackPawnFiles[TRAILING_ZEROS(blackPawnBits)] = true;
-                blackPawnBits &= (blackPawnBits - 1);
+        } else if (getX[i] == 8) {
+            int currentY = getY[i];
+            while (currentY < 8) {
+                int currentSquareId = ((++currentY) - 1) * 8 + 7;
+                whitePassedPawnChecks[i] |= (1L << currentSquareId);
+                whitePassedPawnChecks[i] |= (1L << (currentSquareId - 1));
             }
-            for (int k = 0; k < 8; k++) {
-                int helpingNeighbors = 0, opposingNeighbors = 0;
-                if (whitePawnFiles[k] && !blackPawnFiles[k]) {
-                    if (k != 0) {
-                        if (whitePawnFiles[k-1]) helpingNeighbors++;
-                        if (blackPawnFiles[k-1]) opposingNeighbors++;
-                    }
-                    if (k != 7) {
-                        if (whitePawnFiles[k+1]) helpingNeighbors++;
-                        if (blackPawnFiles[k+1]) opposingNeighbors++;
-                    }
-                    if (opposingNeighbors == 0) passedPawnRef[index][0] |= fileref[k];
-                    else if (helpingNeighbors > opposingNeighbors) {
-                        passedPawnRef[index][2] |= fileref[k];
-                        if (k != 0 && whitePawnFiles[k-1]) passedPawnRef[index][4] |= fileref[k-1];
-                        if (k != 7 && whitePawnFiles[k+1]) passedPawnRef[index][4] |= fileref[k+1];
-                    }
-                } else if (blackPawnFiles[k] && !whitePawnFiles[k]) {
-                    if (k != 0) {
-                        if (blackPawnFiles[k-1]) helpingNeighbors++;
-                        if (whitePawnFiles[k-1]) opposingNeighbors++;
-                    }
-                    if (k != 7) {
-                        if (blackPawnFiles[k+1]) helpingNeighbors++;
-                        if (whitePawnFiles[k+1]) opposingNeighbors++;
-                    }
-                    if (opposingNeighbors == 0) passedPawnRef[index][1] |= fileref[k];
-                    else if (helpingNeighbors > opposingNeighbors) {
-                        passedPawnRef[index][3] |= fileref[k];
-                        if (k != 0 && blackPawnFiles[k-1]) passedPawnRef[index][5] |= fileref[k-1];
-                        if (k != 7 && blackPawnFiles[k+1]) passedPawnRef[index][5] |= fileref[k+1];
-                    }
-                }
+            currentY = getY[i];
+            while (currentY > 1) {
+                int currentSquareId = ((--currentY) - 1) * 8 + 7;
+                blackPassedPawnChecks[i] |= (1L << currentSquareId);
+                blackPassedPawnChecks[i] |= (1L << (currentSquareId - 1));
+            }
+        } else {
+            int currentY = getY[i];
+            while (currentY < 8) {
+                int currentSquareId = ((++currentY) - 1) * 8 + (getX[i] - 1);
+                whitePassedPawnChecks[i] |= (1L << currentSquareId);
+                whitePassedPawnChecks[i] |= (1L << (currentSquareId - 1));
+                whitePassedPawnChecks[i] |= (1L << (currentSquareId + 1));
+            }
+            currentY = getY[i];
+            while (currentY > 1) {
+                int currentSquareId = ((--currentY) - 1) * 8 + (getX[i] - 1);
+                blackPassedPawnChecks[i] |= (1L << currentSquareId);
+                blackPassedPawnChecks[i] |= (1L << (currentSquareId - 1));
+                blackPassedPawnChecks[i] |= (1L << (currentSquareId + 1));
             }
         }
-    }
-    for (int k = 0; k < 8; k++) {
-        whitePawnFiles[k] = false;
-        blackPawnFiles[k] = false;
     }
     printf("done\nFEN: ");
     char fen[256];
@@ -2334,6 +2385,7 @@ int main() {
     pieceSquares = whitePieceSquares | blackPieceSquares;
     updateEvaluation(pieceSquares);
     updateEndgamePercent();
+    updatePassedPawns();
     for (int j = 0; j < 64; j++) absolutePinRestrictions[j] = -1ULL;
     int showStats = 0;
     printf("Show stats? ");
